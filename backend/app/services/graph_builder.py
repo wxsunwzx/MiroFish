@@ -331,15 +331,30 @@ class GraphBuilderService:
                 build_logger.debug(f"[add_text_batches] 批次 {batch_num} 发送完成")
 
                 # 收集返回的 episode uuid（兼容 dict 和对象两种格式）
+                batch_errors = []
                 if batch_result and isinstance(batch_result, list):
                     for ep in batch_result:
                         if isinstance(ep, dict):
                             ep_uuid = ep.get('uuid') or ep.get('uuid_')
+                            ep_error = ep.get('error')
                         else:
                             ep_uuid = getattr(ep, 'uuid_', None) or getattr(ep, 'uuid', None)
+                            ep_error = getattr(ep, 'error', None)
+
+                        if ep_error:
+                            batch_errors.append(str(ep_error))
                         if ep_uuid:
                             episode_uuids.append(ep_uuid)
                             build_logger.debug(f"[add_text_batches] 收集到 episode uuid: {ep_uuid}")
+
+                if batch_errors:
+                    error_summary = "; ".join(batch_errors[:2])
+                    if len(batch_errors) > 2:
+                        error_summary += f" ... 另外 {len(batch_errors) - 2} 个错误"
+                    raise RuntimeError(
+                        f"批次 {batch_num} 中有 {len(batch_errors)}/{len(batch_chunks)} 个文本块失败，"
+                        f"已停止构建。最近错误: {error_summary}"
+                    )
 
                 # 避免请求过快
                 time.sleep(1)
@@ -558,4 +573,3 @@ class GraphBuilderService:
     def delete_graph(self, graph_id: str):
         """删除图谱"""
         self.kg.delete(graph_id=graph_id)
-

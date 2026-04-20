@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 _RETRYABLE_EXCEPTIONS = (APIConnectionError, APITimeoutError, httpx.ConnectError, httpx.RemoteProtocolError)
 _MAX_RETRIES = 3
 _RETRY_DELAY = 2  # 首次重试等待秒数，后续翻倍
+_EMPTY_CONTENT_RETRY_MAX_TOKENS = 8192
 
 
 class LLMClient:
@@ -64,15 +65,16 @@ class LLMClient:
         Returns:
             模型响应文本
         """
-        # 如果未指定 max_tokens，使用配置中的默认值
-        effective_max_tokens = max_tokens if max_tokens is not None else Config.LLM_MAX_TOKENS
-
         kwargs = {
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": effective_max_tokens,
         }
+
+        # 如果未指定 max_tokens，使用配置中的默认值
+        effective_max_tokens = max_tokens if max_tokens is not None else Config.LLM_MAX_TOKENS
+        if effective_max_tokens is not None:
+            kwargs["max_tokens"] = effective_max_tokens
         
         if response_format:
             kwargs["response_format"] = response_format
@@ -81,7 +83,33 @@ class LLMClient:
         for attempt in range(_MAX_RETRIES):
             try:
                 response = self.client.chat.completions.create(**kwargs)
-                content = response.choices[0].message.content
+                message = response.choices[0].message
+                finish_reason = response.choices[0].finish_reason
+                content = message.content
+
+                if content is None:
+                    reasoning_content = getattr(message, "reasoning_content", None)
+                    current_max_tokens = kwargs.get("max_tokens")
+
+                    if (
+                        finish_reason == "length"
+                        and current_max_tokens is not None
+                        and current_max_tokens < _EMPTY_CONTENT_RETRY_MAX_TOKENS
+                    ):
+                        retry_max_tokens = max(current_max_tokens * 2, _EMPTY_CONTENT_RETRY_MAX_TOKENS)
+                        logger.warning(
+                            "LLM 返回空 content 且因长度截断，重试并提升 max_tokens: %s -> %s",
+                            current_max_tokens,
+                            retry_max_tokens,
+                        )
+                        kwargs["max_tokens"] = retry_max_tokens
+                        continue
+
+                    raise ValueError(
+                        "LLM returned no assistant content "
+                        f"(finish_reason={finish_reason}, has_reasoning={bool(reasoning_content)})"
+                    )
+
                 # 部分模型（如MiniMax M2.5）会在content中包含<think>思考内容，需要移除
                 content = re.sub(r'<think>[\s\S]*?</think>', '', content).strip()
                 return content
@@ -127,4 +155,3 @@ class LLMClient:
             return json.loads(cleaned_response)
         except json.JSONDecodeError:
             raise ValueError(f"LLM返回的JSON格式无效: {cleaned_response}")
-

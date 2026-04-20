@@ -232,18 +232,52 @@
       </label>
       <span class="toggle-label">Show Edge Labels</span>
     </div>
+
+    <!-- Context Menu -->
+    <div
+      v-if="contextMenu.visible"
+      class="context-menu"
+      :style="{ left: contextMenu.x + 'px', top: contextMenu.y + 'px' }"
+    >
+      <template v-if="contextMenu.type === 'node'">
+        <div class="context-item" @click="openEditNodeDialog(contextMenu.target)">编辑实体</div>
+        <div class="context-item" @click="openAddEdgeDialog(contextMenu.target)">从此添加关系</div>
+        <div class="context-item danger" @click="handleDeleteNode">删除实体</div>
+      </template>
+      <template v-else-if="contextMenu.type === 'edge'">
+        <div class="context-item danger" @click="handleDeleteEdge">删除关系</div>
+      </template>
+      <template v-else-if="contextMenu.type === 'canvas'">
+        <div class="context-item" @click="openAddNodeDialog">添加实体</div>
+        <div class="context-item" @click="openAddEdgeDialog()">添加关系</div>
+      </template>
+    </div>
+
+    <!-- Edit Dialog -->
+    <GraphEditDialog
+      :visible="editDialog.visible"
+      :mode="editDialog.mode"
+      :title="editDialog.title"
+      :initialData="editDialog.initialData"
+      :nodes="graphData?.nodes || []"
+      @close="editDialog.visible = false"
+      @confirm="handleDialogConfirm"
+    />
   </div>
 </template>
 
 <script setup>
 import { ref, onMounted, onUnmounted, watch, nextTick, computed } from 'vue'
 import * as d3 from 'd3'
+import GraphEditDialog from './GraphEditDialog.vue'
+import { addGraphNode, updateGraphNode, deleteGraphNode, addGraphEdge, deleteGraphEdge } from '../api/graph'
 
 const props = defineProps({
   graphData: Object,
   loading: Boolean,
   currentPhase: Number,
-  isSimulating: Boolean
+  isSimulating: Boolean,
+  graphId: { type: String, default: '' }
 })
 
 const emit = defineEmits(['refresh', 'toggle-maximize'])
@@ -255,6 +289,12 @@ const showEdgeLabels = ref(true) // 默认显示边标签
 const expandedSelfLoops = ref(new Set()) // 展开的自环项
 const showSimulationFinishedHint = ref(false) // 模拟结束后的提示
 const wasSimulating = ref(false) // 追踪之前是否在模拟中
+
+// Context menu state
+const contextMenu = ref({ visible: false, x: 0, y: 0, type: null, target: null })
+
+// Edit dialog state
+const editDialog = ref({ visible: false, mode: 'add-node', title: '', initialData: {} })
 
 // 关闭模拟结束提示
 const dismissFinishedHint = () => {
@@ -319,6 +359,86 @@ const formatDateTime = (dateStr) => {
 const closeDetailPanel = () => {
   selectedItem.value = null
   expandedSelfLoops.value = new Set() // 重置展开状态
+}
+
+// ── Context Menu ──
+const showContextMenu = (event, type, target = null) => {
+  event.preventDefault()
+  contextMenu.value = {
+    visible: true,
+    x: event.clientX,
+    y: event.clientY,
+    type,
+    target,
+  }
+}
+
+const hideContextMenu = () => {
+  contextMenu.value.visible = false
+}
+
+// ── Edit Dialog Handlers ──
+const openAddNodeDialog = () => {
+  hideContextMenu()
+  editDialog.value = { visible: true, mode: 'add-node', title: '添加实体', initialData: {} }
+}
+
+const openEditNodeDialog = (node) => {
+  hideContextMenu()
+  editDialog.value = { visible: true, mode: 'edit-node', title: '编辑实体', initialData: node }
+}
+
+const openAddEdgeDialog = (sourceNode = null) => {
+  hideContextMenu()
+  const initial = sourceNode ? { source_node_uuid: sourceNode.uuid_ || sourceNode.uuid } : {}
+  editDialog.value = { visible: true, mode: 'add-edge', title: '添加关系', initialData: initial }
+}
+
+const handleDialogConfirm = async (formData) => {
+  const graphId = props.graphId
+  if (!graphId) return
+
+  try {
+    if (editDialog.value.mode === 'add-node') {
+      await addGraphNode({ graph_id: graphId, ...formData })
+    } else if (editDialog.value.mode === 'edit-node') {
+      const uuid = contextMenu.value.target?.uuid_ || contextMenu.value.target?.uuid
+      await updateGraphNode(uuid, { graph_id: graphId, ...formData })
+    } else if (editDialog.value.mode === 'add-edge') {
+      await addGraphEdge({ graph_id: graphId, ...formData })
+    }
+    editDialog.value.visible = false
+    emit('refresh')
+  } catch (err) {
+    console.error('图谱编辑失败:', err)
+    alert('操作失败: ' + err.message)
+  }
+}
+
+const handleDeleteNode = async () => {
+  const node = contextMenu.value.target
+  if (!node || !props.graphId) return
+  hideContextMenu()
+  if (!confirm(`确定删除实体 "${node.name}"？关联的关系也会被删除。`)) return
+  try {
+    await deleteGraphNode(node.uuid_ || node.uuid, props.graphId)
+    emit('refresh')
+  } catch (err) {
+    alert('删除失败: ' + err.message)
+  }
+}
+
+const handleDeleteEdge = async () => {
+  const edge = contextMenu.value.target
+  if (!edge || !props.graphId) return
+  hideContextMenu()
+  if (!confirm(`确定删除关系 "${edge.name}"？`)) return
+  try {
+    await deleteGraphEdge(edge.uuid_ || edge.uuid, props.graphId)
+    emit('refresh')
+  } catch (err) {
+    alert('删除失败: ' + err.message)
+  }
 }
 
 let currentSimulation = null
@@ -583,11 +703,15 @@ const renderGraph = () => {
       linkLabels.attr('fill', '#666')
       // 高亮当前选中的边
       d3.select(event.target).attr('stroke', '#3498db').attr('stroke-width', 3)
-      
+
       selectedItem.value = {
         type: 'edge',
         data: d.rawData
       }
+    })
+    .on('contextmenu', (event, d) => {
+      event.stopPropagation()
+      showContextMenu(event, 'edge', d.rawData)
     })
 
   // Link labels background (白色背景使文字更清晰)
@@ -714,6 +838,9 @@ const renderGraph = () => {
         color: getColor(d.type)
       }
     })
+    .on('contextmenu', (event, d) => {
+      showContextMenu(event, 'node', d.rawData)
+    })
     .on('mouseenter', (event, d) => {
       if (!selectedItem.value || selectedItem.value.data?.uuid !== d.rawData.uuid) {
         d3.select(event.target).attr('stroke', '#333').attr('stroke-width', 3)
@@ -781,6 +908,13 @@ const renderGraph = () => {
     linkLabelBg.attr('fill', 'rgba(255,255,255,0.95)')
     linkLabels.attr('fill', '#666')
   })
+
+  // Canvas right-click
+  svg.on('contextmenu', (event) => {
+    if (event.target.tagName === 'svg') {
+      showContextMenu(event, 'canvas')
+    }
+  })
 }
 
 watch(() => props.graphData, () => {
@@ -803,10 +937,12 @@ const handleResize = () => {
 
 onMounted(() => {
   window.addEventListener('resize', handleResize)
+  document.addEventListener('click', hideContextMenu)
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  document.removeEventListener('click', hideContextMenu)
   if (currentSimulation) {
     currentSimulation.stop()
   }
@@ -1419,5 +1555,37 @@ input:checked + .slider:before {
 .episode-tag.small {
   padding: 3px 6px;
   font-size: 9px;
+}
+
+/* Context Menu */
+.context-menu {
+  position: fixed;
+  background: #FFF;
+  border: 1px solid #E0E0E0;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.12);
+  z-index: 100;
+  min-width: 140px;
+  padding: 4px 0;
+}
+
+.context-item {
+  padding: 8px 16px;
+  font-size: 12px;
+  cursor: pointer;
+  color: #333;
+  transition: background 0.15s;
+}
+
+.context-item:hover {
+  background: #F5F5F5;
+}
+
+.context-item.danger {
+  color: #E53935;
+}
+
+.context-item.danger:hover {
+  background: #FFEBEE;
 }
 </style>

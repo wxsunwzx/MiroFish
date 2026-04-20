@@ -83,6 +83,28 @@ class KnowledgeGraphAdapter(ABC):
         """获取图谱信息"""
         pass
 
+    def create_node(self, graph_id: str, name: str, entity_type: str = "Entity",
+                    description: str = "", **kwargs) -> Dict:
+        """创建实体节点（直接 CRUD，不走 LLM 抽取）"""
+        raise NotImplementedError(f"{self.__class__.__name__} 不支持 create_node")
+
+    def update_node(self, graph_id: str, node_uuid: str, fields: Dict[str, Any]) -> Dict:
+        """更新实体节点属性"""
+        raise NotImplementedError(f"{self.__class__.__name__} 不支持 update_node")
+
+    def delete_node(self, graph_id: str, node_uuid: str) -> bool:
+        """删除实体节点及其关联边"""
+        raise NotImplementedError(f"{self.__class__.__name__} 不支持 delete_node")
+
+    def create_edge(self, graph_id: str, source_node_uuid: str, target_node_uuid: str,
+                    edge_type: str = "RELATES_TO", description: str = "", **kwargs) -> Dict:
+        """创建关系边"""
+        raise NotImplementedError(f"{self.__class__.__name__} 不支持 create_edge")
+
+    def delete_edge(self, graph_id: str, edge_uuid: str) -> bool:
+        """删除关系边"""
+        raise NotImplementedError(f"{self.__class__.__name__} 不支持 delete_edge")
+
 
 class ZepCloudAdapter(KnowledgeGraphAdapter):
     """Zep Cloud 适配器"""
@@ -294,24 +316,24 @@ class GraphitiAdapter(KnowledgeGraphAdapter):
         logger.info("GraphitiAdapter 初始化完成")
 
     def _run_async(self, coro, timeout: int = 300):
-        """同步调用异步方法的包装器，使用类级别的 event loop，带超时保护"""
+        """同步调用异步方法的包装器，使用类级别的 event loop，带超时保护
+
+        使用 asyncio.wait_for 在协程层面做超时，确保超时时协程被取消，
+        避免旧版 ThreadPoolExecutor.shutdown(wait=True) 导致的死锁。
+        """
         import asyncio
-        import concurrent.futures
 
         # 使用类级别的 event loop
         if GraphitiAdapter._event_loop is None or GraphitiAdapter._event_loop.is_closed():
             GraphitiAdapter._event_loop = asyncio.new_event_loop()
             asyncio.set_event_loop(GraphitiAdapter._event_loop)
 
-        # 使用线程池执行，避免阻塞
-        def run_in_loop():
-            return GraphitiAdapter._event_loop.run_until_complete(coro)
-
         try:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(run_in_loop)
-                return future.result(timeout=timeout)
-        except concurrent.futures.TimeoutError:
+            # wait_for 超时时会自动取消协程，不会挂死
+            return GraphitiAdapter._event_loop.run_until_complete(
+                asyncio.wait_for(coro, timeout=timeout)
+            )
+        except asyncio.TimeoutError:
             logger.error(f"Graphiti 操作超时 ({timeout}秒)")
             raise TimeoutError(f"Graphiti operation timed out after {timeout} seconds")
         except Exception as e:
@@ -415,8 +437,11 @@ class GraphitiAdapter(KnowledgeGraphAdapter):
                 logger.info(f"Graphiti 原生添加 episode {i+1}/{len(texts)}: {episode_uuid}")
                 results.append({"uuid": episode_uuid, "name": episode_name})
 
+            except TimeoutError as e:
+                logger.warning(f"添加 episode {i+1}/{len(texts)} 超时，跳过: {str(e)}")
+                results.append({"uuid": None, "name": episode_name, "error": str(e)})
             except Exception as e:
-                logger.error(f"添加 episode 失败: {str(e)}")
+                logger.error(f"添加 episode {i+1}/{len(texts)} 失败: {str(e)}")
                 results.append({"uuid": None, "name": episode_name, "error": str(e)})
 
         logger.info(f"Graphiti 实体全部构建完成: {graph_id}, 共 {len(results)} 条")
@@ -684,6 +709,98 @@ class GraphitiAdapter(KnowledgeGraphAdapter):
         elif hasattr(result, 'dict'):
             return result.dict()
         return {}
+
+    # ── Direct Cypher CRUD (bypass LLM entity extraction) ──
+
+    def create_node(self, graph_id: str, name: str, entity_type: str = "Entity",
+                    description: str = "", **kwargs) -> Dict:
+        """创建实体节点（直接 Cypher，不走 LLM 抽取）"""
+        import uuid as uuid_mod
+        node_uuid = str(uuid_mod.uuid4())
+        group = self._get_group(graph_id)
+        safe_label = entity_type.replace(" ", "_").replace("-", "_")
+
+        with self._sync_driver.session() as session:
+            result = session.run(
+                "CREATE (e:Entity {uuid: $uuid, name: $name, summary: $description, "
+                "group_id: $group_id, created_at: datetime()}) "
+                "SET e:`" + safe_label + "` "
+                "RETURN e.uuid as uuid",
+                uuid=node_uuid, name=name, description=description, group_id=group,
+            )
+            result.single()
+
+        logger.info(f"CRUD create_node: {name} ({entity_type}) -> {node_uuid}")
+        return {"uuid": node_uuid, "name": name, "entity_type": entity_type}
+
+    def update_node(self, graph_id: str, node_uuid: str, fields: Dict[str, Any]) -> Dict:
+        """更新实体节点属性"""
+        group = self._get_group(graph_id)
+        set_clauses = []
+        params = {"uuid": node_uuid, "group_id": group}
+        for key, value in fields.items():
+            if key in ("name", "summary"):
+                set_clauses.append(f"e.{key} = ${key}")
+                params[key] = value
+
+        if not set_clauses:
+            return {"uuid": node_uuid, "updated": False}
+
+        with self._sync_driver.session() as session:
+            session.run(
+                f"MATCH (e:Entity {{uuid: $uuid, group_id: $group_id}}) "
+                f"SET {', '.join(set_clauses)} "
+                f"RETURN e.uuid as uuid",
+                **params,
+            )
+
+        logger.info(f"CRUD update_node: {node_uuid}, fields={list(fields.keys())}")
+        return {"uuid": node_uuid, "updated": True}
+
+    def delete_node(self, graph_id: str, node_uuid: str) -> bool:
+        """删除实体节点及其关联边"""
+        group = self._get_group(graph_id)
+        with self._sync_driver.session() as session:
+            session.run(
+                "MATCH (e:Entity {uuid: $uuid, group_id: $group_id}) DETACH DELETE e",
+                uuid=node_uuid, group_id=group,
+            )
+        logger.info(f"CRUD delete_node: {node_uuid}")
+        return True
+
+    def create_edge(self, graph_id: str, source_node_uuid: str, target_node_uuid: str,
+                    edge_type: str = "RELATES_TO", description: str = "", **kwargs) -> Dict:
+        """创建关系边"""
+        import uuid as uuid_mod
+        edge_uuid = str(uuid_mod.uuid4())
+        group = self._get_group(graph_id)
+        rel_type = edge_type.upper().replace(" ", "_").replace("-", "_")
+
+        with self._sync_driver.session() as session:
+            session.run(
+                "MATCH (a:Entity {uuid: $source_uuid, group_id: $group_id}) "
+                "MATCH (b:Entity {uuid: $target_uuid, group_id: $group_id}) "
+                "CREATE (a)-[r:`" + rel_type + "` {uuid: $edge_uuid, name: $edge_type, "
+                "fact: $description, group_id: $group_id, created_at: datetime()}]->(b) "
+                "RETURN r.uuid as uuid",
+                source_uuid=source_node_uuid, target_uuid=target_node_uuid,
+                edge_uuid=edge_uuid, edge_type=edge_type, description=description,
+                group_id=group,
+            )
+
+        logger.info(f"CRUD create_edge: {source_node_uuid} -[{edge_type}]-> {target_node_uuid}")
+        return {"uuid": edge_uuid, "edge_type": edge_type}
+
+    def delete_edge(self, graph_id: str, edge_uuid: str) -> bool:
+        """删除关系边"""
+        group = self._get_group(graph_id)
+        with self._sync_driver.session() as session:
+            session.run(
+                "MATCH ()-[r]->() WHERE r.uuid = $uuid AND r.group_id = $group_id DELETE r",
+                uuid=edge_uuid, group_id=group,
+            )
+        logger.info(f"CRUD delete_edge: {edge_uuid}")
+        return True
 
 
 # 全局缓存

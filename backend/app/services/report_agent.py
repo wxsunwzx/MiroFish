@@ -22,10 +22,11 @@ from enum import Enum
 from ..config import Config
 from ..utils.llm_client import LLMClient
 from ..utils.logger import get_logger
+from .base_react_agent import BaseReACTAgent
 from .zep_tools import (
-    ZepToolsService, 
-    SearchResult, 
-    InsightForgeResult, 
+    ZepToolsService,
+    SearchResult,
+    InsightForgeResult,
     PanoramaResult,
     InterviewResult
 )
@@ -875,7 +876,7 @@ CHAT_OBSERVATION_SUFFIX = "\n\n请简洁回答问题。"
 # ═══════════════════════════════════════════════════════════════
 
 
-class ReportAgent:
+class ReportAgent(BaseReACTAgent):
     """
     Report Agent - 模拟报告生成Agent
 
@@ -883,50 +884,45 @@ class ReportAgent:
     1. 规划阶段：分析模拟需求，规划报告目录结构
     2. 生成阶段：逐章节生成内容，每章节可多次调用工具获取信息
     3. 反思阶段：检查内容完整性和准确性
+
+    继承 BaseReACTAgent，复用 _parse_tool_calls, _is_valid_tool_call,
+    _normalize_tool_call, _get_tools_description 等方法。
     """
-    
+
     # 最大工具调用次数（每个章节）
     MAX_TOOL_CALLS_PER_SECTION = 5
-    
+
     # 最大反思轮数
     MAX_REFLECTION_ROUNDS = 3
-    
+
     # 对话中的最大工具调用次数
     MAX_TOOL_CALLS_PER_CHAT = 2
-    
+
     def __init__(
-        self, 
+        self,
         graph_id: str,
         simulation_id: str,
         simulation_requirement: str,
         llm_client: Optional[LLMClient] = None,
         zep_tools: Optional[ZepToolsService] = None
     ):
-        """
-        初始化Report Agent
-        
-        Args:
-            graph_id: 图谱ID
-            simulation_id: 模拟ID
-            simulation_requirement: 模拟需求描述
-            llm_client: LLM客户端（可选）
-            zep_tools: Zep工具服务（可选）
-        """
         self.graph_id = graph_id
         self.simulation_id = simulation_id
         self.simulation_requirement = simulation_requirement
-        
-        self.llm = llm_client or LLMClient()
         self.zep_tools = zep_tools or ZepToolsService()
-        
-        # 工具定义
-        self.tools = self._define_tools()
-        
+
+        # Initialize base class — sets self.tools, self.llm, self.VALID_TOOL_NAMES
+        super().__init__(
+            tools=self._define_tools(),
+            system_prompt="",  # ReportAgent uses per-call system prompts
+            llm_client=llm_client,
+        )
+
         # 日志记录器（在 generate_report 中初始化）
         self.report_logger: Optional[ReportLogger] = None
         # 控制台日志记录器（在 generate_report 中初始化）
         self.console_logger: Optional[ReportConsoleLogger] = None
-        
+
         logger.info(f"ReportAgent 初始化完成: graph_id={graph_id}, simulation_id={simulation_id}")
     
     def _define_tools(self) -> Dict[str, Dict[str, Any]]:
@@ -1074,129 +1070,6 @@ class ReportAgent:
             logger.error(f"工具执行失败: {tool_name}, 错误: {str(e)}")
             return f"工具执行失败: {str(e)}"
     
-    # 合法的工具名称集合，用于裸 JSON 兜底解析时校验
-    VALID_TOOL_NAMES = {"insight_forge", "panorama_search", "quick_search", "interview_agents"}
-
-    def _parse_tool_calls(self, response: str) -> List[Dict[str, Any]]:
-        """
-        从LLM响应中解析工具调用
-
-        支持的格式（按优先级）：
-        1. XML格式（标准格式）: <tool_call name="tool_name"><parameter name="key">value</parameter></tool_call>
-        2. JSON格式（兜底）: <tool_call>{"name": "tool_name", "parameters": {...}}</tool_call>
-        3. 裸 JSON（兜底）: 响应整体或单行就是一个工具调用 JSON
-        """
-        tool_calls = []
-
-        # 格式1: XML格式（标准格式）- 优先匹配
-        # <tool_call name="工具名称">
-        #   <parameter name="参数名">参数值</parameter>
-        # </tool_call>
-        xml_pattern = r'<tool_call\s+name="([^"]+)"[^>]*>(.*?)</tool_call>'
-        for match in re.finditer(xml_pattern, response, re.DOTALL):
-            tool_name = match.group(1)
-            params_content = match.group(2)
-
-            # 提取所有 <parameter name="xxx">value</parameter> 标签
-            param_pattern = r'<parameter\s+name="([^"]+)">([^<]*)</parameter>'
-            params = {}
-            for param_match in re.finditer(param_pattern, params_content):
-                param_name = param_match.group(1)
-                param_value = param_match.group(2)
-                params[param_name] = param_value
-
-            if tool_name:
-                tool_calls.append({
-                    "name": tool_name,
-                    "parameters": params
-                })
-
-        if tool_calls:
-            return tool_calls
-
-        # 格式2: JSON格式（旧格式兼容）- <tool_call>{"name": ...}</tool_call>
-        json_xml_pattern = r'<tool_call>\s*(\{.*?\})\s*</tool_call>'
-        for match in re.finditer(json_xml_pattern, response, re.DOTALL):
-            try:
-                call_data = json.loads(match.group(1))
-                if self._is_valid_tool_call(call_data):
-                    tool_calls.append(call_data)
-            except json.JSONDecodeError:
-                pass
-
-        if tool_calls:
-            return tool_calls
-
-        # 格式3: 兜底 - LLM 直接输出裸 JSON（没包 <tool_call> 标签）
-        stripped = response.strip()
-        if stripped.startswith('{') and stripped.endswith('}'):
-            try:
-                call_data = json.loads(stripped)
-                if self._is_valid_tool_call(call_data):
-                    tool_calls.append(call_data)
-                    return tool_calls
-            except json.JSONDecodeError:
-                pass
-
-        # 响应可能包含思考文字 + 裸 JSON，尝试提取最后一个 JSON 对象
-        json_pattern = r'(\{"(?:name|tool)"\s*:.*?\})\s*$'
-        match = re.search(json_pattern, stripped, re.DOTALL)
-        if match:
-            try:
-                call_data = json.loads(match.group(1))
-                if self._is_valid_tool_call(call_data):
-                    tool_calls.append(call_data)
-            except json.JSONDecodeError:
-                pass
-
-        return tool_calls
-
-    def _is_valid_tool_call(self, data: dict) -> bool:
-        """校验解析出的 JSON 是否是合法的工具调用"""
-        # 支持 {"name": ..., "parameters": ...} 和 {"tool": ..., "params": ...} 两种键名
-        tool_name = data.get("name") or data.get("tool")
-        if not tool_name:
-            return False
-
-        # 精确匹配
-        if tool_name in self.VALID_TOOL_NAMES:
-            self._normalize_tool_call(data)
-            return True
-
-        # 容错匹配：处理常见格式错误
-        # interviewagents -> interview_agents
-        # quicksearch -> quick_search
-        # panoramasearch -> panorama_search
-        # insightforge -> insight_forge
-        normalized = tool_name.replace("search", "_search").replace("forge", "_forge")
-        normalized = normalized.replace("agents", "_agents")
-
-        # 尝试匹配
-        for valid_name in self.VALID_TOOL_NAMES:
-            if normalized == valid_name or tool_name == valid_name:
-                data["name"] = valid_name  # 修正为正确名称
-                self._normalize_tool_call(data)
-                return True
-
-        return False
-
-    def _normalize_tool_call(self, data: dict):
-        """统一键名格式"""
-        if "tool" in data:
-            data["name"] = data.pop("tool")
-        if "params" in data and "parameters" not in data:
-            data["parameters"] = data.pop("params")
-    
-    def _get_tools_description(self) -> str:
-        """生成工具描述文本"""
-        desc_parts = ["可用工具："]
-        for name, tool in self.tools.items():
-            params_desc = ", ".join([f"{k}: {v}" for k, v in tool["parameters"].items()])
-            desc_parts.append(f"- {name}: {tool['description']}")
-            if params_desc:
-                desc_parts.append(f"  参数: {params_desc}")
-        return "\n".join(desc_parts)
-
     # ── 章节级重试机制 ─────────────────────────────────────────
 
     # 类级别事件字典，用于跨线程通信

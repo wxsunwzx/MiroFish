@@ -25,6 +25,7 @@ from difflib import get_close_matches
 
 import openai
 from pydantic import BaseModel
+from pydantic.fields import PydanticUndefined
 
 from graphiti_core.llm_client.client import MULTILINGUAL_EXTRACTION_RESPONSES
 from graphiti_core.llm_client.config import ModelSize
@@ -33,6 +34,136 @@ from graphiti_core.llm_client.openai_generic_client import OpenAIGenericClient
 from graphiti_core.prompts.models import Message
 
 logger = logging.getLogger(__name__)
+
+
+def _unwrap_optional(annotation):
+    origin = typing.get_origin(annotation)
+    if origin in (typing.Union, getattr(typing, "UnionType", typing.Union)):
+        args = [arg for arg in typing.get_args(annotation) if arg is not type(None)]
+        if len(args) == 1:
+            return args[0]
+    return annotation
+
+
+def _string_fallback(value) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        for key in ("summary", "description", "name", "full_name", "org_name", "fact", "content"):
+            field_value = value.get(key)
+            if isinstance(field_value, str) and field_value.strip():
+                return field_value.strip()
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except Exception:
+            return ""
+    if isinstance(value, list):
+        for item in value:
+            fallback = _string_fallback(item)
+            if fallback:
+                return fallback
+        return ""
+    if value is None:
+        return ""
+    return str(value)
+
+
+def _coerce_scalar(value, annotation, field_name: str):
+    target = _unwrap_optional(annotation)
+
+    if target is str:
+        return _string_fallback(value)
+
+    if target is int:
+        if value in (None, ""):
+            return -1 if "duplicate" in field_name else 0
+        if isinstance(value, bool):
+            return int(value)
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            return int(value)
+        if isinstance(value, str):
+            stripped = value.strip()
+            if stripped.lstrip("-").isdigit():
+                return int(stripped)
+            return -1 if "duplicate" in field_name else 0
+        return -1 if "duplicate" in field_name else 0
+
+    if target is float:
+        if value in (None, ""):
+            return 0.0
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            try:
+                return float(value.strip())
+            except ValueError:
+                return 0.0
+        return 0.0
+
+    if target is bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "1", "yes")
+        return bool(value)
+
+    return value
+
+
+def _default_for_field(field_name: str, field_info, source_data: dict):
+    annotation = _unwrap_optional(field_info.annotation)
+    origin = typing.get_origin(annotation)
+
+    if annotation is str:
+        return _string_fallback(source_data)
+    if annotation is int:
+        return -1 if "duplicate" in field_name else 0
+    if annotation is float:
+        return 0.0
+    if annotation is bool:
+        return False
+    if origin is list:
+        return []
+    return None
+
+
+def _coerce_value(value, annotation, field_name: str = ""):
+    annotation = _unwrap_optional(annotation)
+    origin = typing.get_origin(annotation)
+
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        if isinstance(value, dict):
+            return _coerce_to_model(value, annotation)
+        return value
+
+    if origin is list:
+        inner = typing.get_args(annotation)[0] if typing.get_args(annotation) else typing.Any
+        if not isinstance(value, list):
+            value = [] if value in (None, "") else [value]
+        coerced_items = []
+        for item in value:
+            coerced_item = _coerce_value(item, inner, field_name)
+            if coerced_item is None:
+                continue
+            if isinstance(_unwrap_optional(inner), type) and _unwrap_optional(inner) is int:
+                if coerced_item == 0 and item not in (0, "0", 0.0, False):
+                    if not (isinstance(item, str) and item.strip().lstrip("-").isdigit()):
+                        continue
+            coerced_items.append(coerced_item)
+        return coerced_items
+
+    return _coerce_scalar(value, annotation, field_name)
+
+
+def _coerce_to_model(data: dict, response_model: type[BaseModel]) -> dict:
+    coerced = dict(data)
+    for field_name, field_info in response_model.model_fields.items():
+        if field_name not in coerced:
+            continue
+        coerced[field_name] = _coerce_value(coerced[field_name], field_info.annotation, field_name)
+    return coerced
 
 
 def _resolve_type_hint(field_schema: dict, required: bool) -> str:
@@ -197,13 +328,46 @@ def _get_list_inner_model(annotation) -> type[BaseModel] | None:
     return None
 
 
+def _fill_missing_fields(data: dict, response_model: type[BaseModel]) -> dict:
+    """为缺失的必填字段补充默认值，使 Pydantic 校验能通过。
+
+    策略：
+    - 有 default 的字段：使用 default
+    - Optional（允许 None）的字段：填 None
+    - 纯 str 必填字段：填空字符串
+    - 其他：填 None
+    """
+    filled = dict(data)
+    for field_name, field_info in response_model.model_fields.items():
+        if field_name in filled:
+            continue
+        if field_info.default is not PydanticUndefined and field_info.default is not None:
+            filled[field_name] = field_info.default
+            continue
+        annotation = field_info.annotation
+        is_optional = (
+            typing.get_origin(annotation) is typing.Union
+            and type(None) in typing.get_args(annotation)
+        )
+        if is_optional or not field_info.is_required():
+            filled[field_name] = None
+        else:
+            filled[field_name] = _default_for_field(field_name, field_info, data)
+    return filled
+
+
 def _sanitize_for_neo4j(data: dict) -> dict:
     """确保 dict 中所有值为 Neo4j 支持的原始类型（str/int/float/bool/None/list）"""
     sanitized = {}
     for k, v in data.items():
         if isinstance(v, dict):
-            # Neo4j 不支持嵌套 Map，转为 JSON 字符串保留信息
-            sanitized[k] = json.dumps(v, ensure_ascii=False)
+            sanitized[k] = json.dumps(_sanitize_for_neo4j(v), ensure_ascii=False)
+        elif isinstance(v, list):
+            sanitized[k] = [
+                json.dumps(_sanitize_for_neo4j(item), ensure_ascii=False) if isinstance(item, dict)
+                else item
+                for item in v
+            ]
         else:
             sanitized[k] = v
     return sanitized
@@ -235,10 +399,21 @@ class CompatibleGraphitiClient(OpenAIGenericClient):
 
         if response_model is not None:
             field_prompt = _build_field_prompt(response_model)
+            required_fields = [
+                name for name, info in response_model.model_fields.items()
+                if info.is_required()
+            ]
+            required_hint = ""
+            if required_fields:
+                required_hint = (
+                    f"\nRequired fields (MUST be present): {', '.join(required_fields)}. "
+                    "If you cannot determine a value, use null."
+                )
             messages[-1].content += (
-                "\n\nRespond ONLY with a JSON object. "
-                "You MUST use the EXACT field names shown below (do NOT rename them). "
-                "Replace each <type> placeholder with the actual value:\n"
+                "\n\nRespond ONLY with a JSON object containing ALL fields shown below. "
+                "You MUST use the EXACT field names (do NOT rename or omit them). "
+                "Replace each <type> placeholder with the actual value."
+                + required_hint + "\n"
                 + field_prompt
             )
 
@@ -262,15 +437,26 @@ class CompatibleGraphitiClient(OpenAIGenericClient):
                         validated = response_model.model_validate(result)
                         return validated.model_dump()
                     except Exception as ve:
-                        # 尝试字段名映射修复（LLM 可能把 name 返回为 entity_name 等）
+                        # 第 1 步：尝试字段名映射修复（LLM 可能把 name 返回为 entity_name 等）
                         logger.warning(f"Pydantic validation failed, attempting field remap: {ve}")
                         remapped = _remap_field_names(result, response_model)
+                        remapped = _coerce_to_model(remapped, response_model)
                         try:
                             validated = response_model.model_validate(remapped)
                             return validated.model_dump()
                         except Exception:
-                            logger.warning(f"Remap also failed, sanitizing for Neo4j safety")
-                            return _sanitize_for_neo4j(remapped)
+                            pass
+
+                        # 第 2 步：补全缺失字段后重新校验
+                        filled = _fill_missing_fields(remapped, response_model)
+                        filled = _coerce_to_model(filled, response_model)
+                        try:
+                            validated = response_model.model_validate(filled)
+                            logger.info("Validation succeeded after filling missing fields")
+                            return validated.model_dump()
+                        except Exception:
+                            logger.warning("Fill missing fields also failed, sanitizing for Neo4j safety")
+                            return _sanitize_for_neo4j(filled)
 
                 return result
 

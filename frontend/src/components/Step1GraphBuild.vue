@@ -170,6 +170,24 @@
       </div>
     </div>
 
+    <!-- Chat Toggle Button -->
+    <button
+      v-if="currentPhase >= 2 && projectData?.project_id"
+      class="chat-toggle-btn"
+      :class="{ active: showChatPanel }"
+      @click="showChatPanel = !showChatPanel"
+    >
+      {{ showChatPanel ? '关闭对话' : 'Agent 对话' }}
+    </button>
+
+    <!-- Chat Panel Overlay -->
+    <div v-if="showChatPanel && projectData?.project_id" class="chat-panel-container">
+      <GraphChatPanel
+        :projectId="projectData.project_id"
+        @graph-changed="handleGraphChanged"
+      />
+    </div>
+
     <!-- Bottom Info / Logs -->
     <div class="system-logs">
       <div class="log-header">
@@ -190,6 +208,7 @@
 import { computed, ref, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { createSimulation } from '../api/simulation'
+import GraphChatPanel from './GraphChatPanel.vue'
 
 const router = useRouter()
 
@@ -202,11 +221,16 @@ const props = defineProps({
   systemLogs: { type: Array, default: () => [] }
 })
 
-defineEmits(['next-step'])
+const emit = defineEmits(['next-step', 'graph-changed'])
 
 const selectedOntologyItem = ref(null)
 const logContent = ref(null)
 const creatingSimulation = ref(false)
+const showChatPanel = ref(false)
+
+const handleGraphChanged = () => {
+  emit('graph-changed')
+}
 
 // 进入环境搭建 - 创建 simulation 并跳转
 const handleEnterEnvSetup = async () => {
@@ -694,5 +718,42 @@ watch(() => props.systemLogs.length, () => {
 .log-msg {
   color: #CCC;
   word-break: break-all;
+}
+
+/* Chat Toggle Button */
+.chat-toggle-btn {
+  position: absolute;
+  bottom: 200px;
+  right: 16px;
+  background: #000;
+  color: #FFF;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  z-index: 20;
+  transition: all 0.2s;
+}
+
+.chat-toggle-btn:hover { opacity: 0.8; }
+.chat-toggle-btn.active { background: #FF5722; }
+
+/* Chat Panel */
+.chat-panel-container {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 380px;
+  height: 100%;
+  z-index: 15;
+  box-shadow: -4px 0 20px rgba(0,0,0,0.08);
+  animation: slideIn 0.2s ease-out;
+}
+
+@keyframes slideIn {
+  from { transform: translateX(100%); opacity: 0; }
+  to { transform: translateX(0); opacity: 1; }
 }
 </style>

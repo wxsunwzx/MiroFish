@@ -17,6 +17,7 @@ from ..utils.file_parser import FileParser
 from ..utils.logger import get_logger
 from ..models.task import TaskManager, TaskStatus
 from ..models.project import ProjectManager, ProjectStatus
+from ..services.graph_agent import GraphAgent
 
 # 获取日志器
 logger = get_logger('mirofish.api')
@@ -615,7 +616,217 @@ def delete_graph(graph_id: str):
             "success": True,
             "message": f"图谱已删除: {graph_id}"
         })
-        
+
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }), 500
+
+
+# ── Graph Agent Chat ──
+
+@graph_bp.route('/agent/chat', methods=['POST'])
+def agent_chat():
+    """与 GraphAgent 对话，构建/编辑图谱"""
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({"success": False, "error": "请提供请求体"}), 400
+
+        project_id = data.get('project_id')
+        message = data.get('message', '').strip()
+
+        if not project_id or not message:
+            return jsonify({"success": False, "error": "请提供 project_id 和 message"}), 400
+
+        project_dir = os.path.join(Config.UPLOAD_FOLDER, 'projects', project_id)
+        project_file = os.path.join(project_dir, 'project.json')
+        if not os.path.exists(project_file):
+            return jsonify({"success": False, "error": f"项目不存在: {project_id}"}), 404
+
+        import json as json_mod
+        with open(project_file, 'r', encoding='utf-8') as f:
+            project = json_mod.load(f)
+
+        graph_id = project.get('graph_id')
+        if not graph_id:
+            return jsonify({"success": False, "error": "项目尚未构建图谱"}), 400
+
+        agent = GraphAgent(graph_id=graph_id, project_dir=project_dir)
+        result = agent.chat_with_history(message)
+
+        return jsonify({
+            "success": True,
+            "data": {
+                "response": result["response"],
+                "tool_calls": result.get("tool_calls", []),
+            }
+        })
+
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }), 500
+
+
+@graph_bp.route('/agent/history', methods=['GET'])
+def agent_history():
+    """获取 GraphAgent 对话历史"""
+    try:
+        project_id = request.args.get('project_id')
+        if not project_id:
+            return jsonify({"success": False, "error": "请提供 project_id"}), 400
+
+        project_dir = os.path.join(Config.UPLOAD_FOLDER, 'projects', project_id)
+        if not os.path.exists(project_dir):
+            return jsonify({"success": False, "error": f"项目不存在: {project_id}"}), 404
+
+        import json as json_mod
+        project_file = os.path.join(project_dir, 'project.json')
+        with open(project_file, 'r', encoding='utf-8') as f:
+            project = json_mod.load(f)
+
+        graph_id = project.get('graph_id', '')
+        agent = GraphAgent(graph_id=graph_id, project_dir=project_dir)
+        history = agent.get_history()
+
+        return jsonify({"success": True, "data": {"history": history}})
+
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }), 500
+
+
+# ── Manual Graph CRUD ──
+
+@graph_bp.route('/node/add', methods=['POST'])
+def add_node():
+    """手动添加节点"""
+    try:
+        data = request.get_json()
+        graph_id = data.get('graph_id')
+        name = data.get('name', '').strip()
+        entity_type = data.get('entity_type', 'Entity')
+        description = data.get('description', '')
+
+        if not graph_id or not name:
+            return jsonify({"success": False, "error": "请提供 graph_id 和 name"}), 400
+
+        from ..services.kg_adapter import get_knowledge_graph_adapter
+        kg = get_knowledge_graph_adapter()
+        result = kg.create_node(graph_id=graph_id, name=name, entity_type=entity_type, description=description)
+        return jsonify({"success": True, "data": result})
+
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }), 500
+
+
+@graph_bp.route('/node/<node_uuid>', methods=['PUT'])
+def update_node(node_uuid):
+    """手动编辑节点"""
+    try:
+        data = request.get_json()
+        graph_id = data.get('graph_id')
+        if not graph_id:
+            return jsonify({"success": False, "error": "请提供 graph_id"}), 400
+
+        fields = {}
+        if 'name' in data:
+            fields['name'] = data['name']
+        if 'description' in data:
+            fields['summary'] = data['description']
+
+        from ..services.kg_adapter import get_knowledge_graph_adapter
+        kg = get_knowledge_graph_adapter()
+        result = kg.update_node(graph_id=graph_id, node_uuid=node_uuid, fields=fields)
+        return jsonify({"success": True, "data": result})
+
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }), 500
+
+
+@graph_bp.route('/node/<node_uuid>', methods=['DELETE'])
+def delete_node_endpoint(node_uuid):
+    """手动删除节点"""
+    try:
+        graph_id = request.args.get('graph_id')
+        if not graph_id:
+            return jsonify({"success": False, "error": "请提供 graph_id"}), 400
+
+        from ..services.kg_adapter import get_knowledge_graph_adapter
+        kg = get_knowledge_graph_adapter()
+        kg.delete_node(graph_id=graph_id, node_uuid=node_uuid)
+        return jsonify({"success": True, "data": {"deleted": True}})
+
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }), 500
+
+
+@graph_bp.route('/edge/add', methods=['POST'])
+def add_edge():
+    """手动添加边"""
+    try:
+        data = request.get_json()
+        graph_id = data.get('graph_id')
+        source_uuid = data.get('source_node_uuid')
+        target_uuid = data.get('target_node_uuid')
+        edge_type = data.get('edge_type', 'RELATES_TO')
+        description = data.get('description', '')
+
+        if not all([graph_id, source_uuid, target_uuid]):
+            return jsonify({"success": False, "error": "请提供 graph_id, source_node_uuid, target_node_uuid"}), 400
+
+        from ..services.kg_adapter import get_knowledge_graph_adapter
+        kg = get_knowledge_graph_adapter()
+        result = kg.create_edge(
+            graph_id=graph_id,
+            source_node_uuid=source_uuid,
+            target_node_uuid=target_uuid,
+            edge_type=edge_type,
+            description=description,
+        )
+        return jsonify({"success": True, "data": result})
+
+    except Exception as e:
+        return jsonify({
+            "success": False,
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }), 500
+
+
+@graph_bp.route('/edge/<edge_uuid>', methods=['DELETE'])
+def delete_edge_endpoint(edge_uuid):
+    """手动删除边"""
+    try:
+        graph_id = request.args.get('graph_id')
+        if not graph_id:
+            return jsonify({"success": False, "error": "请提供 graph_id"}), 400
+
+        from ..services.kg_adapter import get_knowledge_graph_adapter
+        kg = get_knowledge_graph_adapter()
+        kg.delete_edge(graph_id=graph_id, edge_uuid=edge_uuid)
+        return jsonify({"success": True, "data": {"deleted": True}})
+
     except Exception as e:
         return jsonify({
             "success": False,

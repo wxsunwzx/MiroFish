@@ -5,6 +5,23 @@
 <a href="https://trendshift.io/repositories/16144" target="_blank"><img src="https://trendshift.io/api/badge/repositories/16144" alt="666ghj%2FMiroFish | Trendshift" style="width: 250px; height: 55px;" width="250" height="55"/></a>
 
 简洁通用的群体智能引擎，预测万物
+
+
+
+  # 一键启动（Neo4j + 前端 + 后端）
+  npm run dev:local
+
+  # 单独管理 Neo4j
+  npm run neo4j:start   # 启动
+  npm run neo4j:stop    # 停止
+
+  dev:local 会先拉起 Neo4j 容器（后台），等它就绪后同时启动前后端。Neo4j 数据通过 Docker volume 持久化，重启不丢数据。
+  若 Docker 未启动，命令会直接给出中文提示并退出。
+  本地 Neo4j 密码统一读取项目根目录 `.env` 中的 `NEO4J_PASSWORD`。
+  若之前已用旧密码初始化过 Neo4j volume，需先清理旧 volume 再重新启动。
+
+
+
 </br>
 <em>A Simple and Universal Swarm Intelligence Engine, Predicting Anything</em>
 
@@ -149,6 +166,9 @@ npm run setup:backend
 ```bash
 # 同时启动前后端（在项目根目录执行）
 npm run dev
+
+# 本地 Neo4j + 前后端（要求 Docker 可用，且 .env 中配置了 NEO4J_PASSWORD）
+npm run dev:local
 ```
 
 **服务地址：**

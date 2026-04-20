@@ -205,8 +205,8 @@ class OntologyGenerator:
         
         return result
     
-    # 传给 LLM 的文本最大长度（5万字）
-    MAX_TEXT_LENGTH_FOR_LLM = 50000
+    # 传给 LLM 的文本最大长度（提升到 20 万字符，适配更大上下文模型）
+    MAX_TEXT_LENGTH_FOR_LLM = 200000
     
     def _build_user_message(
         self,
@@ -450,4 +450,3 @@ class OntologyGenerator:
         code_lines.append('}')
         
         return '\n'.join(code_lines)
-
