@@ -341,6 +341,7 @@ def build_graph():
         graph_name = data.get('graph_name', project.name or 'MiroFish Graph')
         chunk_size = data.get('chunk_size', project.chunk_size or Config.DEFAULT_CHUNK_SIZE)
         chunk_overlap = data.get('chunk_overlap', project.chunk_overlap or Config.DEFAULT_CHUNK_OVERLAP)
+        batch_size = int(data.get('batch_size', Config.GRAPH_BUILD_BATCH_SIZE))
         
         # 更新项目配置
         project.chunk_size = chunk_size
@@ -438,12 +439,13 @@ def build_graph():
                 )
 
                 build_logger.debug(f"[{task_id}] 准备添加文本，共 {total_chunks} 个块")
-                episode_uuids = builder.add_text_batches(
+                batch_result = builder.add_text_batches(
                     graph_id,
                     chunks,
-                    batch_size=3,
+                    batch_size=batch_size,
                     progress_callback=add_progress_callback
                 )
+                episode_uuids = batch_result["episode_uuids"]
                 build_logger.debug(f"[{task_id}] 文本添加完成，共 {len(episode_uuids)} 个 episode")
                 
                 # 等待Zep处理完成（查询每个episode的processed状态）
@@ -484,14 +486,23 @@ def build_graph():
                 task_manager.update_task(
                     task_id,
                     status=TaskStatus.COMPLETED,
-                    message="图谱构建完成",
+                    message=(
+                        f"图谱构建完成，跳过 {batch_result['skipped_count']} 个失败文本块"
+                        if batch_result["skipped_count"] else "图谱构建完成"
+                    ),
                     progress=100,
                     result={
                         "project_id": project_id,
                         "graph_id": graph_id,
                         "node_count": node_count,
                         "edge_count": edge_count,
-                        "chunk_count": total_chunks
+                        "chunk_count": total_chunks,
+                        "successful_count": batch_result["successful_count"],
+                        "skipped_count": batch_result["skipped_count"],
+                        "warning": (
+                            f"已跳过 {batch_result['skipped_count']} 个失败文本块"
+                            if batch_result["skipped_count"] else ""
+                        ),
                     }
                 )
                 

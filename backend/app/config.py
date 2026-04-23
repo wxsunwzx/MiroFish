@@ -32,6 +32,8 @@ class Config:
     LLM_BASE_URL = os.environ.get('LLM_BASE_URL', 'https://api.openai.com/v1')
     LLM_MODEL_NAME = os.environ.get('LLM_MODEL_NAME', 'gpt-4o-mini')
     LLM_MAX_TOKENS = int(os.environ.get('LLM_MAX_TOKENS', '4096'))
+    ONTOLOGY_MAX_TOKENS = int(os.environ.get('ONTOLOGY_MAX_TOKENS', '8192'))
+    ONTOLOGY_MAX_TEXT_LENGTH_FOR_LLM = int(os.environ.get('ONTOLOGY_MAX_TEXT_LENGTH_FOR_LLM', '200000'))
 
     # 嵌入模型配置（用于 Graphiti local 模式，可独立配置）
     EMBEDDING_API_KEY = os.environ.get('EMBEDDING_API_KEY')  # 可选，默认使用 LLM_API_KEY
@@ -63,10 +65,21 @@ class Config:
     # 文本处理配置
     DEFAULT_CHUNK_SIZE = 500  # 默认切块大小
     DEFAULT_CHUNK_OVERLAP = 50  # 默认重叠大小
+    GRAPH_BUILD_BATCH_SIZE = int(os.environ.get('GRAPH_BUILD_BATCH_SIZE', '3'))
+    GRAPH_BUILD_MAX_RETRIES = int(os.environ.get('GRAPH_BUILD_MAX_RETRIES', '2'))
+    GRAPH_BUILD_RETRY_BACKOFF_SECONDS = float(os.environ.get('GRAPH_BUILD_RETRY_BACKOFF_SECONDS', '1'))
+    GRAPHITI_ADD_EPISODE_CONCURRENCY = int(os.environ.get('GRAPHITI_ADD_EPISODE_CONCURRENCY', '8'))
     
     # OASIS模拟配置
     OASIS_DEFAULT_MAX_ROUNDS = int(os.environ.get('OASIS_DEFAULT_MAX_ROUNDS', '10'))
     OASIS_SIMULATION_DATA_DIR = os.path.join(os.path.dirname(__file__), '../uploads/simulations')
+    OASIS_DEFAULT_LLM_CONCURRENCY = int(os.environ.get('OASIS_DEFAULT_LLM_CONCURRENCY', '6'))
+    OASIS_TWITTER_LLM_CONCURRENCY = int(
+        os.environ.get('OASIS_TWITTER_LLM_CONCURRENCY', str(OASIS_DEFAULT_LLM_CONCURRENCY))
+    )
+    OASIS_REDDIT_LLM_CONCURRENCY = int(
+        os.environ.get('OASIS_REDDIT_LLM_CONCURRENCY', str(OASIS_DEFAULT_LLM_CONCURRENCY))
+    )
     
     # OASIS平台可用动作配置
     OASIS_TWITTER_ACTIONS = [
@@ -79,9 +92,14 @@ class Config:
     ]
     
     # Report Agent配置
-    REPORT_AGENT_MAX_TOOL_CALLS = int(os.environ.get('REPORT_AGENT_MAX_TOOL_CALLS', '5'))
+    REPORT_AGENT_MAX_TOOL_CALLS = int(os.environ.get('REPORT_AGENT_MAX_TOOL_CALLS', '3'))
     REPORT_AGENT_MAX_REFLECTION_ROUNDS = int(os.environ.get('REPORT_AGENT_MAX_REFLECTION_ROUNDS', '2'))
     REPORT_AGENT_TEMPERATURE = float(os.environ.get('REPORT_AGENT_TEMPERATURE', '0.5'))
+    REPORT_AGENT_SECTION_MAX_TOKENS = int(os.environ.get('REPORT_AGENT_SECTION_MAX_TOKENS', '8192'))
+    REPORT_AGENT_FINAL_MAX_TOKENS = int(os.environ.get('REPORT_AGENT_FINAL_MAX_TOKENS', str(REPORT_AGENT_SECTION_MAX_TOKENS)))
+    REPORT_AGENT_FINAL_RETRIES = int(os.environ.get('REPORT_AGENT_FINAL_RETRIES', '2'))
+    REPORT_INTERVIEW_TIMEOUT = float(os.environ.get('REPORT_INTERVIEW_TIMEOUT', '90'))
+    REPORT_INTERVIEW_MAX_AGENTS = int(os.environ.get('REPORT_INTERVIEW_MAX_AGENTS', '3'))
 
     # LLM 超时配置（秒）
     LLM_TIMEOUT = int(os.environ.get('LLM_TIMEOUT', '120'))
@@ -106,4 +124,3 @@ class Config:
             errors.append(f"未知的 KNOWLEDGE_GRAPH_MODE: {cls.KNOWLEDGE_GRAPH_MODE}")
 
         return errors
-

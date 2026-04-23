@@ -5,6 +5,7 @@
 
 import json
 from typing import Dict, Any, List, Optional
+from ..config import Config
 from ..utils.llm_client import LLMClient
 
 
@@ -197,7 +198,7 @@ class OntologyGenerator:
         result = self.llm_client.chat_json(
             messages=messages,
             temperature=0.3,
-            max_tokens=4096
+            max_tokens=Config.ONTOLOGY_MAX_TOKENS
         )
         
         # 验证和后处理
@@ -206,7 +207,7 @@ class OntologyGenerator:
         return result
     
     # 传给 LLM 的文本最大长度（提升到 20 万字符，适配更大上下文模型）
-    MAX_TEXT_LENGTH_FOR_LLM = 200000
+    MAX_TEXT_LENGTH_FOR_LLM = Config.ONTOLOGY_MAX_TEXT_LENGTH_FOR_LLM
     
     def _build_user_message(
         self,

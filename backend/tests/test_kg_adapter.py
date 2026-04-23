@@ -4,6 +4,8 @@ Knowledge Graph Adapter Unit Tests
 Tests the kg_adapter module API signatures and configuration.
 Run with: uv run pytest tests/test_kg_adapter.py -v
 """
+import asyncio
+import threading
 import pytest
 from unittest.mock import Mock, patch
 import os
@@ -136,16 +138,127 @@ class TestAdapterFactory:
 
     def test_factory_returns_adapter(self):
         """Test factory returns an adapter"""
-        from app.services.kg_adapter import get_knowledge_graph_adapter
+        from app.config import Config
+        from app.services import kg_adapter
 
-        adapter = get_knowledge_graph_adapter()
-        assert adapter is not None
+        kg_adapter.reset_adapter()
+        with patch.object(Config, "KNOWLEDGE_GRAPH_MODE", "cloud"):
+            with patch.object(kg_adapter.ZepCloudAdapter, "__init__", return_value=None):
+                adapter = kg_adapter.get_knowledge_graph_adapter(force_refresh=True)
+
+        assert isinstance(adapter, kg_adapter.ZepCloudAdapter)
+        kg_adapter.reset_adapter()
 
     def test_cloud_mode(self):
         """Test knowledge graph mode is valid"""
         from app.config import Config
 
         assert Config.KNOWLEDGE_GRAPH_MODE in ['cloud', 'local']
+
+
+def _make_graphiti_adapter_for_batch_tests():
+    with patch('app.services.kg_adapter.GraphitiAdapter.__init__', return_value=None):
+        from app.services.kg_adapter import GraphitiAdapter
+        adapter = GraphitiAdapter()
+        adapter._graph_id_to_group = {"graph-1": "graph-1"}
+        adapter._entity_types = None
+        adapter.client = Mock()
+        return adapter
+
+
+def test_graphiti_add_episodes_batch_retries_and_returns_error_entries():
+    adapter = _make_graphiti_adapter_for_batch_tests()
+    adapter.client.add_episode = Mock(return_value=Mock())
+    success_result = Mock()
+    success_result.episode = Mock(uuid_="ep-1")
+    adapter._run_async = Mock(side_effect=[
+        Exception("504 Gateway Time-out"),
+        success_result,
+        Exception("still failing"),
+        Exception("still failing"),
+        Exception("still failing"),
+    ])
+
+    with patch('app.services.kg_adapter.time.sleep', return_value=None):
+        results = adapter.add_episodes_batch("graph-1", ["a", "b"], batch_size=1)
+
+    assert len(results) == 2
+    assert results[0]["uuid"] == "ep-1"
+    assert results[1]["uuid"] is None
+    assert "still failing" in results[1]["error"]
+
+
+def test_graphiti_add_episodes_batch_submits_each_chunk_once_to_executor():
+    adapter = _make_graphiti_adapter_for_batch_tests()
+    adapter._add_episode_with_retry = Mock(side_effect=[
+        {"uuid": "ep-1"},
+        {"uuid": "ep-2"},
+        {"uuid": "ep-3"},
+    ])
+
+    submitted = []
+
+    class FakeFuture:
+        def __init__(self, fn, *args, **kwargs):
+            self._result = fn(*args, **kwargs)
+
+        def result(self):
+            return self._result
+
+    class FakeExecutor:
+        def __init__(self, max_workers):
+            self.max_workers = max_workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def submit(self, fn, *args, **kwargs):
+            submitted.append((fn, args, kwargs))
+            return FakeFuture(fn, *args, **kwargs)
+
+    with patch('app.services.kg_adapter.ThreadPoolExecutor', FakeExecutor):
+        results = adapter.add_episodes_batch("graph-1", ["a", "b", "c"], batch_size=3)
+
+    assert [item["uuid"] for item in results] == ["ep-1", "ep-2", "ep-3"]
+    assert len(submitted) == 3
+
+
+def test_graphiti_add_episodes_batch_handles_concurrent_async_calls():
+    from app.services.kg_adapter import GraphitiAdapter
+
+    adapter = _make_graphiti_adapter_for_batch_tests()
+    GraphitiAdapter._event_loop = asyncio.new_event_loop()
+
+    barrier = threading.Barrier(2)
+    results = []
+    errors = []
+
+    async def fake_work(value):
+        await asyncio.sleep(0.05)
+        return value
+
+    def run_in_thread(value):
+        try:
+            barrier.wait(timeout=1)
+            results.append(adapter._run_async(fake_work(value), timeout=1))
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=run_in_thread, args=("first",)),
+        threading.Thread(target=run_in_thread, args=("second",)),
+    ]
+
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert sorted(results) == ["first", "second"]
+    assert errors == []
 
 
 if __name__ == '__main__':

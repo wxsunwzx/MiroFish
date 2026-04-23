@@ -13,6 +13,9 @@
 from abc import ABC, abstractmethod
 from typing import Dict, Any, List, Optional
 import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 
 from ..config import Config
 from graphiti_core.embedder import EmbedderClient as EmbeddingClient
@@ -228,8 +231,10 @@ class GraphitiAdapter(KnowledgeGraphAdapter):
     不需要手动关闭。长时间运行的服务器不需要关闭 event loop。
     """
 
-    # 类级别的 event loop，供所有实例共享
+    # 类级别的后台 event loop，供所有实例共享
     _event_loop = None
+    _event_loop_thread = None
+    _event_loop_lock = threading.Lock()
 
     def __init__(self):
         import os
@@ -304,36 +309,69 @@ class GraphitiAdapter(KnowledgeGraphAdapter):
 
         # 初始化数据库索引
         try:
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(self.client.build_indices_and_constraints())
-            # 不关闭 loop，保存起来供后续使用
-            GraphitiAdapter._event_loop = loop
+            self._run_async(self.client.build_indices_and_constraints())
             logger.info("Graphiti 数据库索引初始化完成")
         except Exception as e:
             logger.warning(f"数据库索引初始化警告: {e}")
 
         logger.info("GraphitiAdapter 初始化完成")
 
+    @classmethod
+    def _start_event_loop(cls, loop):
+        import asyncio
+
+        asyncio.set_event_loop(loop)
+        loop.run_forever()
+
+    @classmethod
+    def _ensure_event_loop(cls):
+        import asyncio
+
+        with cls._event_loop_lock:
+            thread = cls._event_loop_thread
+            loop = cls._event_loop
+            if (
+                loop is not None
+                and not loop.is_closed()
+                and loop.is_running()
+                and thread is not None
+                and thread.is_alive()
+            ):
+                return loop
+
+            if loop is not None and not loop.is_closed() and not loop.is_running():
+                loop.close()
+
+            loop = asyncio.new_event_loop()
+            thread = threading.Thread(
+                target=cls._start_event_loop,
+                args=(loop,),
+                name="graphiti-event-loop",
+                daemon=True,
+            )
+            thread.start()
+            cls._event_loop = loop
+            cls._event_loop_thread = thread
+            return loop
+
     def _run_async(self, coro, timeout: int = 300):
-        """同步调用异步方法的包装器，使用类级别的 event loop，带超时保护
+        """同步调用异步方法的包装器，使用后台 event loop，带超时保护
 
         使用 asyncio.wait_for 在协程层面做超时，确保超时时协程被取消，
         避免旧版 ThreadPoolExecutor.shutdown(wait=True) 导致的死锁。
         """
         import asyncio
 
-        # 使用类级别的 event loop
-        if GraphitiAdapter._event_loop is None or GraphitiAdapter._event_loop.is_closed():
-            GraphitiAdapter._event_loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(GraphitiAdapter._event_loop)
+        loop = self._ensure_event_loop()
+        future = asyncio.run_coroutine_threadsafe(
+            asyncio.wait_for(coro, timeout=timeout),
+            loop,
+        )
 
         try:
-            # wait_for 超时时会自动取消协程，不会挂死
-            return GraphitiAdapter._event_loop.run_until_complete(
-                asyncio.wait_for(coro, timeout=timeout)
-            )
-        except asyncio.TimeoutError:
+            return future.result(timeout=timeout + 1)
+        except (asyncio.TimeoutError, FutureTimeoutError):
+            future.cancel()
             logger.error(f"Graphiti 操作超时 ({timeout}秒)")
             raise TimeoutError(f"Graphiti operation timed out after {timeout} seconds")
         except Exception as e:
@@ -399,9 +437,8 @@ class GraphitiAdapter(KnowledgeGraphAdapter):
     def add_episodes_batch(self, graph_id: str, texts: List[str], batch_size: int = 10) -> List[Any]:
         """批量添加内容，使用 Graphiti 原生的 add_episode API"""
         from datetime import datetime, timezone
-        from graphiti_core.nodes import EpisodeType
 
-        results = []
+        results: List[Any] = [None] * len(texts)
         group = self._get_group(graph_id)
         now = datetime.now(timezone.utc)
 
@@ -410,13 +447,56 @@ class GraphitiAdapter(KnowledgeGraphAdapter):
         if entity_types:
             logger.info(f"Graphiti: 使用 {len(entity_types)} 个实体类型进行提取: {list(entity_types.keys())}")
 
-        # 使用 Graphiti 原生的 add_episode 方法
-        # 它会自动：1. 用 embedder 做嵌入 2. 用 LLM 提取实体和关系
-        for i, text in enumerate(texts):
-            episode_name = f"episode_{now.strftime('%Y%m%d%H%M%S')}_{i}"
+        concurrency = max(
+            1,
+            min(
+                len(texts) or 1,
+                batch_size,
+                getattr(Config, 'GRAPHITI_ADD_EPISODE_CONCURRENCY', 8),
+            ),
+        )
 
+        with ThreadPoolExecutor(max_workers=concurrency) as executor:
+            futures = [
+                (
+                    index,
+                    executor.submit(
+                        self._add_episode_with_retry,
+                        graph_id,
+                        text,
+                        now,
+                        group,
+                        entity_types,
+                        index,
+                    ),
+                )
+                for index, text in enumerate(texts)
+            ]
+
+            for index, future in futures:
+                try:
+                    results[index] = future.result()
+                except Exception as exc:
+                    logger.error(f"添加 episode {index + 1}/{len(texts)} 失败: {str(exc)}")
+                    results[index] = {
+                        "uuid": None,
+                        "name": f"episode_{now.strftime('%Y%m%d%H%M%S')}_{index}",
+                        "error": str(exc),
+                    }
+
+        logger.info(f"Graphiti 实体全部构建完成: {graph_id}, 共 {len(results)} 条")
+        return results
+
+    def _add_episode_with_retry(self, graph_id: str, text: str, now, group: str, entity_types, index: int) -> Dict[str, Any]:
+        from graphiti_core.nodes import EpisodeType
+
+        episode_name = f"episode_{now.strftime('%Y%m%d%H%M%S')}_{index}"
+        max_retries = max(0, getattr(Config, 'GRAPH_BUILD_MAX_RETRIES', 2))
+        backoff = max(0.0, getattr(Config, 'GRAPH_BUILD_RETRY_BACKOFF_SECONDS', 1.0))
+        last_error = None
+
+        for attempt in range(max_retries + 1):
             try:
-                # 调用 Graphiti 原生 API，传入 entity_types
                 result = self._run_async(
                     self.client.add_episode(
                         name=episode_name,
@@ -425,27 +505,29 @@ class GraphitiAdapter(KnowledgeGraphAdapter):
                         reference_time=now,
                         source=EpisodeType.text,
                         group_id=group,
-                        entity_types=entity_types,  # 传入实体类型定义
+                        entity_types=entity_types,
                     )
                 )
 
-                # 从返回结果中获取 episode 的 uuid
                 episode_uuid = None
                 if result and hasattr(result, 'episode'):
                     episode_uuid = getattr(result.episode, 'uuid_', None) or getattr(result.episode, 'uuid', None)
+                if isinstance(result, dict):
+                    episode_uuid = result.get("uuid") or result.get("uuid_") or episode_uuid
 
-                logger.info(f"Graphiti 原生添加 episode {i+1}/{len(texts)}: {episode_uuid}")
-                results.append({"uuid": episode_uuid, "name": episode_name})
+                logger.info(f"Graphiti 原生添加 episode {index + 1}: {episode_uuid}")
+                return {"uuid": episode_uuid, "name": episode_name}
+            except TimeoutError as exc:
+                last_error = str(exc)
+                logger.warning(f"添加 episode {index + 1} 超时，第 {attempt + 1}/{max_retries + 1} 次: {last_error}")
+            except Exception as exc:
+                last_error = str(exc)
+                logger.warning(f"添加 episode {index + 1} 失败，第 {attempt + 1}/{max_retries + 1} 次: {last_error}")
 
-            except TimeoutError as e:
-                logger.warning(f"添加 episode {i+1}/{len(texts)} 超时，跳过: {str(e)}")
-                results.append({"uuid": None, "name": episode_name, "error": str(e)})
-            except Exception as e:
-                logger.error(f"添加 episode {i+1}/{len(texts)} 失败: {str(e)}")
-                results.append({"uuid": None, "name": episode_name, "error": str(e)})
+            if attempt < max_retries and backoff > 0:
+                time.sleep(backoff * (2 ** attempt))
 
-        logger.info(f"Graphiti 实体全部构建完成: {graph_id}, 共 {len(results)} 条")
-        return results
+        return {"uuid": None, "name": episode_name, "error": last_error or "unknown error"}
 
     def get_episode(self, episode_uuid: str) -> Any:
         """使用同步驱动获取 episode"""

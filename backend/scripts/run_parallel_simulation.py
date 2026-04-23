@@ -156,6 +156,7 @@ def init_logging_for_simulation(simulation_dir: str):
 
 
 from action_logger import SimulationLogManager, PlatformActionLogger
+from app.config import Config
 
 try:
     from camel.models import ModelFactory
@@ -168,6 +169,7 @@ try:
         generate_twitter_agent_graph,
         generate_reddit_agent_graph
     )
+    from oasis.social_platform.channel import Channel
 except ImportError as e:
     print(f"错误: 缺少依赖 {e}")
     print("请先安装: pip install oasis-ai camel-ai")
@@ -200,6 +202,49 @@ REDDIT_ACTIONS = [
     ActionType.FOLLOW,
     ActionType.MUTE,
 ]
+
+
+def get_twitter_recsys_type() -> str:
+    """获取 Twitter 推荐系统类型，local 调试可设为 random 避免下载 twhin-bert。"""
+    recsys_type = os.environ.get("OASIS_TWITTER_RECSYS", "twhin-bert").strip().lower()
+    aliases = {
+        "twhin": "twhin-bert",
+        "twhin_bert": "twhin-bert",
+        "twitter": "twhin-bert",
+    }
+    recsys_type = aliases.get(recsys_type, recsys_type)
+
+    if recsys_type not in {"twhin-bert", "random"}:
+        print(f"警告: 不支持的 OASIS_TWITTER_RECSYS={recsys_type}，回退到 twhin-bert")
+        return "twhin-bert"
+    return recsys_type
+
+
+def create_twitter_env(agent_graph, db_path: str, semaphore: int = 30):
+    """创建 Twitter OASIS 环境，支持 random 推荐系统以便本地快速跑通。"""
+    recsys_type = get_twitter_recsys_type()
+    if recsys_type == "random":
+        platform = oasis.Platform(
+            db_path=db_path,
+            channel=Channel(),
+            recsys_type="random",
+            refresh_rec_post_count=2,
+            max_rec_post_len=2,
+            following_post_count=3,
+        )
+        return oasis.make(
+            agent_graph=agent_graph,
+            platform=platform,
+            database_path=db_path,
+            semaphore=semaphore,
+        )
+
+    return oasis.make(
+        agent_graph=agent_graph,
+        platform=oasis.DefaultPlatformType.TWITTER,
+        database_path=db_path,
+        semaphore=semaphore,
+    )
 
 
 # IPC相关常量
@@ -1018,7 +1063,7 @@ def create_model(config: Dict[str, Any], use_boost: bool = False):
     boost_base_url = os.environ.get("LLM_BOOST_BASE_URL", "")
     boost_model = os.environ.get("LLM_BOOST_MODEL_NAME", "")
     has_boost_config = bool(boost_api_key)
-    
+
     # 根据参数和配置情况选择使用哪个 LLM
     if use_boost and has_boost_config:
         # 使用加速配置
@@ -1027,6 +1072,8 @@ def create_model(config: Dict[str, Any], use_boost: bool = False):
         llm_model = boost_model or os.environ.get("LLM_MODEL_NAME", "")
         config_label = "[加速LLM]"
     else:
+        if use_boost and not has_boost_config:
+            print("警告: 未配置 LLM_BOOST_*，将回退到通用LLM；Twitter/Reddit 会共享同一 LLM 端点，可能拖慢模拟。")
         # 使用通用配置
         llm_api_key = os.environ.get("LLM_API_KEY", "")
         llm_base_url = os.environ.get("LLM_BASE_URL", "")
@@ -1053,6 +1100,25 @@ def create_model(config: Dict[str, Any], use_boost: bool = False):
         model_platform=ModelPlatformType.OPENAI,
         model_type=llm_model,
     )
+
+
+def get_platform_llm_concurrency(platform: str) -> int:
+    def _read_int_env(name: str, fallback: int) -> int:
+        try:
+            return int(os.environ.get(name, str(fallback)))
+        except (TypeError, ValueError):
+            return fallback
+
+    platform_name = (platform or "").strip().lower()
+    default_concurrency = _read_int_env(
+        "OASIS_DEFAULT_LLM_CONCURRENCY",
+        Config.OASIS_DEFAULT_LLM_CONCURRENCY,
+    )
+    if platform_name == "twitter":
+        return max(1, _read_int_env("OASIS_TWITTER_LLM_CONCURRENCY", default_concurrency))
+    if platform_name == "reddit":
+        return max(1, _read_int_env("OASIS_REDDIT_LLM_CONCURRENCY", default_concurrency))
+    return max(1, default_concurrency)
 
 
 def get_active_agents_for_round(
@@ -1170,11 +1236,12 @@ async def run_twitter_simulation(
     if os.path.exists(db_path):
         os.remove(db_path)
     
-    result.env = oasis.make(
+    recsys_type = get_twitter_recsys_type()
+    log_info(f"Twitter推荐系统: {recsys_type}")
+    result.env = create_twitter_env(
         agent_graph=result.agent_graph,
-        platform=oasis.DefaultPlatformType.TWITTER,
-        database_path=db_path,
-        semaphore=30,  # 限制最大并发 LLM 请求数，防止 API 过载
+        db_path=db_path,
+        semaphore=get_platform_llm_concurrency("twitter"),
     )
     
     await result.env.reset()
@@ -1365,7 +1432,7 @@ async def run_reddit_simulation(
         agent_graph=result.agent_graph,
         platform=oasis.DefaultPlatformType.REDDIT,
         database_path=db_path,
-        semaphore=30,  # 限制最大并发 LLM 请求数，防止 API 过载
+        semaphore=get_platform_llm_concurrency("reddit"),
     )
     
     await result.env.reset()

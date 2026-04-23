@@ -38,6 +38,7 @@ sys.path.insert(0, _backend_dir)
 
 # 加载项目根目录的 .env 文件（包含 LLM_API_KEY 等配置）
 from dotenv import load_dotenv
+from app.config import Config
 _env_file = os.path.join(_project_root, '.env')
 if os.path.exists(_env_file):
     load_dotenv(_env_file)
@@ -125,10 +126,54 @@ try:
         ManualAction,
         generate_twitter_agent_graph
     )
+    from oasis.social_platform.channel import Channel
 except ImportError as e:
     print(f"错误: 缺少依赖 {e}")
     print("请先安装: pip install oasis-ai camel-ai")
     sys.exit(1)
+
+
+def get_twitter_recsys_type() -> str:
+    """获取 Twitter 推荐系统类型，local 调试可设为 random 避免下载 twhin-bert。"""
+    recsys_type = os.environ.get("OASIS_TWITTER_RECSYS", "twhin-bert").strip().lower()
+    aliases = {
+        "twhin": "twhin-bert",
+        "twhin_bert": "twhin-bert",
+        "twitter": "twhin-bert",
+    }
+    recsys_type = aliases.get(recsys_type, recsys_type)
+
+    if recsys_type not in {"twhin-bert", "random"}:
+        print(f"警告: 不支持的 OASIS_TWITTER_RECSYS={recsys_type}，回退到 twhin-bert")
+        return "twhin-bert"
+    return recsys_type
+
+
+def create_twitter_env(agent_graph, db_path: str, semaphore: int = 30):
+    """创建 Twitter OASIS 环境，支持 random 推荐系统以便本地快速跑通。"""
+    recsys_type = get_twitter_recsys_type()
+    if recsys_type == "random":
+        platform = oasis.Platform(
+            db_path=db_path,
+            channel=Channel(),
+            recsys_type="random",
+            refresh_rec_post_count=2,
+            max_rec_post_len=2,
+            following_post_count=3,
+        )
+        return oasis.make(
+            agent_graph=agent_graph,
+            platform=platform,
+            database_path=db_path,
+            semaphore=semaphore,
+        )
+
+    return oasis.make(
+        agent_graph=agent_graph,
+        platform=oasis.DefaultPlatformType.TWITTER,
+        database_path=db_path,
+        semaphore=semaphore,
+    )
 
 
 # IPC相关常量
@@ -607,11 +652,11 @@ class TwitterSimulationRunner:
         
         # 创建环境
         print("创建OASIS环境...")
-        self.env = oasis.make(
+        print(f"Twitter推荐系统: {get_twitter_recsys_type()}")
+        self.env = create_twitter_env(
             agent_graph=self.agent_graph,
-            platform=oasis.DefaultPlatformType.TWITTER,
-            database_path=db_path,
-            semaphore=30,  # 限制最大并发 LLM 请求数，防止 API 过载
+            db_path=db_path,
+            semaphore=max(1, Config.OASIS_TWITTER_LLM_CONCURRENCY),
         )
         
         await self.env.reset()

@@ -5,6 +5,43 @@ Branch: `feat/local-knowledge-graph`
 
 ---
 
+## Stage Snapshot (2026-04-23)
+
+Target stage tag: `v0.1.3`
+
+### Completed in this stage
+
+- Graph editing workflow: `GraphAgent`, graph chat/history APIs, manual node/edge CRUD endpoints, and frontend graph editing components were added in the previous committed stage.
+- Local startup hardening: `npm run dev:local` now runs `scripts/dev-local.mjs` first, checks Docker availability, and uses root `.env` `NEO4J_PASSWORD` as the local Neo4j password source.
+- GraphRAG build resilience: local Graphiti ingestion now supports configurable batch size, bounded chunk concurrency, retry/backoff, skipped chunk summaries, and partial-success task warnings.
+- Runtime tuning knobs: `.env.example` now documents ontology, GraphRAG, OASIS LLM concurrency, Twitter recommender, and report-generation limits/timeouts.
+- Report generation robustness: section/final-answer token limits and final-answer retry handling were added to reduce unfinished tool-call output.
+- Local simulation ergonomics: Twitter simulations can use `OASIS_TWITTER_RECSYS=random` to avoid local Hugging Face model downloads, and parallel simulations can use platform-specific LLM concurrency.
+- Workflow navigation: shared `WorkflowStepNav.vue` is wired into simulation, interaction, and report views for step-to-step navigation.
+- Regression coverage: added/expanded backend tests for graph builder resilience, Graphiti adapter retry/concurrency, ontology config, report final-answer retry, simulation config, and recommender config.
+
+### Not completed yet
+
+- `Step4Report.vue` is still large and parser-heavy; report rendering and polling logic have not been extracted.
+- Backend report output is still markdown/text coupled to frontend parsing; no structured report JSON contract exists yet.
+- Zep Cloud direct CRUD parity is still unresolved; graph editing remains effectively local Graphiti focused.
+- Frontend test infrastructure is still missing; Vue components and workflow navigation have no Vitest/component coverage.
+- `DESIGN.md` has not been created; shared design tokens and component patterns remain implicit.
+- Responsive/accessibility work remains deferred beyond desktop/demo usage.
+- Graphiti still uses a shared background event loop; this stage improves batch ingestion concurrency but does not fully redesign the Flask-to-async bridge.
+- Full browser smoke testing against a live Neo4j/Graphiti stack is still recommended after pushing the tag.
+
+### Recommended next steps
+
+1. Push this stage as `v0.1.3`, then use that tag as the stable base for follow-up work.
+2. Run a live local smoke test: `npm run dev:local`, build a graph, run a simulation, generate a report, and verify workflow navigation.
+3. Refactor `Step4Report.vue` before adding more report UI features.
+4. Introduce structured report data alongside markdown to remove regex parsing from the frontend.
+5. Add frontend Vitest/component test setup for `WorkflowStepNav`, graph editing, and report rendering.
+6. Decide whether to support Zep Cloud graph editing or explicitly disable CRUD UI/API paths in cloud mode.
+
+---
+
 ## From /plan-eng-review (2026-04-09)
 
 ### 1. GraphitiAdapter Concurrency Bottleneck

@@ -143,7 +143,7 @@ class GraphBuilderService:
             )
             
             # 4. 分批发送数据
-            episode_uuids = self.add_text_batches(
+            batch_result = self.add_text_batches(
                 graph_id, chunks, batch_size,
                 lambda msg, prog: self.task_manager.update_task(
                     task_id,
@@ -151,6 +151,7 @@ class GraphBuilderService:
                     message=msg
                 )
             )
+            episode_uuids = batch_result["episode_uuids"]
             
             # 5. 等待Zep处理完成
             self.task_manager.update_task(
@@ -182,6 +183,12 @@ class GraphBuilderService:
                 "graph_id": graph_id,
                 "graph_info": graph_info.to_dict(),
                 "chunks_processed": total_chunks,
+                "successful_count": batch_result["successful_count"],
+                "skipped_count": batch_result["skipped_count"],
+                "warning": (
+                    f"已跳过 {batch_result['skipped_count']} 个失败文本块"
+                    if batch_result["skipped_count"] else ""
+                ),
             })
             
         except Exception as e:
@@ -296,12 +303,13 @@ class GraphBuilderService:
         chunks: List[str],
         batch_size: int = 3,
         progress_callback: Optional[Callable] = None
-    ) -> List[str]:
-        """分批添加文本到图谱，返回所有 episode 的 uuid 列表"""
+    ) -> Dict[str, Any]:
+        """分批添加文本到图谱，返回 episode 统计信息"""
         import logging
         build_logger = logging.getLogger('mirofish.build')
 
         episode_uuids = []
+        skipped_errors = []
         total_chunks = len(chunks)
 
         build_logger.debug(f"[add_text_batches] 开始添加 {total_chunks} 个块，batch_size={batch_size}")
@@ -348,16 +356,16 @@ class GraphBuilderService:
                             build_logger.debug(f"[add_text_batches] 收集到 episode uuid: {ep_uuid}")
 
                 if batch_errors:
+                    skipped_errors.extend(batch_errors)
                     error_summary = "; ".join(batch_errors[:2])
                     if len(batch_errors) > 2:
                         error_summary += f" ... 另外 {len(batch_errors) - 2} 个错误"
-                    raise RuntimeError(
-                        f"批次 {batch_num} 中有 {len(batch_errors)}/{len(batch_chunks)} 个文本块失败，"
-                        f"已停止构建。最近错误: {error_summary}"
+                    build_logger.warning(
+                        f"[add_text_batches] 批次 {batch_num} 中跳过 {len(batch_errors)}/{len(batch_chunks)} 个文本块: {error_summary}"
                     )
 
-                # 避免请求过快
-                time.sleep(1)
+                if Config.KNOWLEDGE_GRAPH_MODE == 'cloud':
+                    time.sleep(1)
 
             except Exception as e:
                 build_logger.error(f"[add_text_batches] 批次 {batch_num} 发送失败: {str(e)}")
@@ -365,8 +373,17 @@ class GraphBuilderService:
                     progress_callback(f"批次 {batch_num} 发送失败: {str(e)}", 0)
                 raise
 
+        if total_chunks > 0 and not episode_uuids:
+            error_summary = "; ".join(skipped_errors[:3]) if skipped_errors else "没有可用的 episode 被成功写入"
+            raise RuntimeError(f"全部文本块失败，图谱构建已停止。最近错误: {error_summary}")
+
         build_logger.debug(f"[add_text_batches] 所有批次发送完成，共 {len(episode_uuids)} 个 episode")
-        return episode_uuids
+        return {
+            "episode_uuids": episode_uuids,
+            "successful_count": len(episode_uuids),
+            "skipped_count": len(skipped_errors),
+            "errors": skipped_errors,
+        }
     
     def _wait_for_episodes(
         self,

@@ -890,7 +890,7 @@ class ReportAgent(BaseReACTAgent):
     """
 
     # 最大工具调用次数（每个章节）
-    MAX_TOOL_CALLS_PER_SECTION = 5
+    MAX_TOOL_CALLS_PER_SECTION = Config.REPORT_AGENT_MAX_TOOL_CALLS
 
     # 最大反思轮数
     MAX_REFLECTION_ROUNDS = 3
@@ -1017,10 +1017,10 @@ class ReportAgent(BaseReACTAgent):
             elif tool_name == "interview_agents":
                 # 深度采访 - 调用真实的OASIS采访API获取模拟Agent的回答（双平台）
                 interview_topic = parameters.get("interview_topic", parameters.get("query", ""))
-                max_agents = parameters.get("max_agents", 5)
+                max_agents = parameters.get("max_agents", Config.REPORT_INTERVIEW_MAX_AGENTS)
                 if isinstance(max_agents, str):
                     max_agents = int(max_agents)
-                max_agents = min(max_agents, 10)
+                max_agents = min(max_agents, Config.REPORT_INTERVIEW_MAX_AGENTS)
                 result = self.zep_tools.interview_agents(
                     simulation_id=self.simulation_id,
                     interview_requirement=interview_topic,
@@ -1093,6 +1093,52 @@ class ReportAgent(BaseReACTAgent):
         if got_signal:
             return ReportAgent._section_actions.pop(report_id, "retry")
         return "timeout"
+
+    def _extract_usable_final_answer(self, response: Optional[str]) -> Optional[str]:
+        """Extract report prose from a final LLM response; reject raw tool calls."""
+        if not response:
+            return None
+
+        if "Final Answer:" in response:
+            answer = response.split("Final Answer:")[-1].strip()
+            answer = re.sub(r'<tool_call[^>]*>.*?</tool_call>', '', answer, flags=re.DOTALL).strip()
+            return answer or None
+
+        if self._parse_tool_calls(response) or re.search(r'<tool_call\b', response, flags=re.IGNORECASE):
+            return None
+
+        clean = re.sub(r'<tool_call[^>]*>.*?</tool_call>', '', response, flags=re.DOTALL).strip()
+        return clean or None
+
+    def _force_final_answer(self, messages: List[Dict[str, str]], section_title: str) -> str:
+        """Ask the model for a final section answer, retrying if it emits tools."""
+        messages.append({"role": "user", "content": REACT_FORCE_FINAL_MSG})
+
+        for attempt in range(Config.REPORT_AGENT_FINAL_RETRIES + 1):
+            response = self.llm.chat(
+                messages=messages,
+                temperature=0.5,
+                max_tokens=Config.REPORT_AGENT_FINAL_MAX_TOKENS
+            )
+            final_answer = self._extract_usable_final_answer(response)
+            if final_answer:
+                return final_answer
+
+            logger.warning(
+                "章节 %s 强制收尾第 %s 次未获得有效正文",
+                section_title,
+                attempt + 1,
+            )
+            messages.append({"role": "assistant", "content": response or "（空响应）"})
+            messages.append({
+                "role": "user",
+                "content": (
+                    "【最终收尾重试】禁止再调用任何工具，禁止输出 <tool_call>。"
+                    "请只基于上文 Observation 和已有章节内容，以 \"Final Answer:\" 开头直接写出本章节正文。"
+                )
+            })
+
+        raise RuntimeError(f"章节 '{section_title}' 收尾失败：模型未返回有效 Final Answer")
 
     @classmethod
     def resume_section(cls, report_id: str, action: str) -> bool:
@@ -1283,7 +1329,7 @@ class ReportAgent(BaseReACTAgent):
             response = self.llm.chat(
                 messages=messages,
                 temperature=0.5,
-                max_tokens=4096
+                max_tokens=Config.REPORT_AGENT_SECTION_MAX_TOKENS
             )
 
             # 检查 LLM 返回是否为 None（API 异常或内容为空）
@@ -1481,22 +1527,7 @@ class ReportAgent(BaseReACTAgent):
         
         # 达到最大迭代次数，强制生成内容
         logger.warning(f"章节 {section.title} 达到最大迭代次数，强制生成")
-        messages.append({"role": "user", "content": REACT_FORCE_FINAL_MSG})
-        
-        response = self.llm.chat(
-            messages=messages,
-            temperature=0.5,
-            max_tokens=4096
-        )
-
-        # 检查强制收尾时 LLM 返回是否为 None
-        if response is None:
-            logger.error(f"章节 {section.title} 强制收尾时 LLM 返回 None，使用默认错误提示")
-            final_answer = f"（本章节生成失败：LLM 返回空响应，请稍后重试）"
-        elif "Final Answer:" in response:
-            final_answer = response.split("Final Answer:")[-1].strip()
-        else:
-            final_answer = response
+        final_answer = self._force_final_answer(messages, section.title)
         
         # 记录章节内容生成完成日志
         if self.report_logger:

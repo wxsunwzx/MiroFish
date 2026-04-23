@@ -33,6 +33,12 @@
       </div>
     </header>
 
+    <WorkflowStepNav
+      :current-step="2"
+      :project-id="projectData?.project_id"
+      :simulation-id="currentSimulationId"
+    />
+
     <!-- Main Content Area -->
     <main class="content-area">
       <!-- Left Panel: Graph -->
@@ -68,6 +74,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import GraphPanel from '../components/GraphPanel.vue'
 import Step2EnvSetup from '../components/Step2EnvSetup.vue'
+import WorkflowStepNav from '../components/WorkflowStepNav.vue'
 import { getProject, getGraphData } from '../api/graph'
 import { getSimulation, stopSimulation, getEnvStatus, closeSimulationEnv } from '../api/simulation'
 

@@ -33,6 +33,13 @@
       </div>
     </header>
 
+    <WorkflowStepNav
+      :current-step="4"
+      :project-id="projectData?.project_id"
+      :simulation-id="simulationId"
+      :report-id="currentReportId"
+    />
+
     <!-- Main Content Area -->
     <main class="content-area">
       <!-- Left Panel: Graph -->
@@ -66,6 +73,7 @@ import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import GraphPanel from '../components/GraphPanel.vue'
 import Step4Report from '../components/Step4Report.vue'
+import WorkflowStepNav from '../components/WorkflowStepNav.vue'
 import { getProject, getGraphData } from '../api/graph'
 import { getSimulation } from '../api/simulation'
 import { getReport } from '../api/report'
