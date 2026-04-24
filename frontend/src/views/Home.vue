@@ -187,9 +187,22 @@
             <!-- 启动按钮 -->
             <div class="console-section btn-section">
               <button 
+                class="demo-mode-btn"
+                @click="startDemoMode"
+                :disabled="loading || demoLoading"
+              >
+                <span v-if="!demoLoading">体验 Demo 模式</span>
+                <span v-else>加载 Demo 中...</span>
+                <span class="btn-arrow">↗</span>
+              </button>
+              <p class="demo-mode-hint">
+                无需上传文档，直接进入默认案例：公司大力推行 Agent 员工后的发展推演
+              </p>
+              <p v-if="error" class="console-error">{{ error }}</p>
+              <button 
                 class="start-engine-btn"
                 @click="startSimulation"
-                :disabled="!canSubmit || loading"
+                :disabled="!canSubmit || loading || demoLoading"
               >
                 <span v-if="!loading">启动引擎</span>
                 <span v-else>初始化中...</span>
@@ -210,6 +223,8 @@
 import { ref, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import HistoryDatabase from '../components/HistoryDatabase.vue'
+import { DEFAULT_DEMO_CASE_ID, startDemoCase } from '../api/demo'
+import { setDemoMode } from '../store/demoMode'
 
 const router = useRouter()
 
@@ -223,6 +238,7 @@ const files = ref([])
 
 // 状态
 const loading = ref(false)
+const demoLoading = ref(false)
 const error = ref('')
 const isDragOver = ref(false)
 
@@ -286,6 +302,26 @@ const scrollToBottom = () => {
     top: document.body.scrollHeight,
     behavior: 'smooth'
   })
+}
+
+const startDemoMode = async () => {
+  if (loading.value || demoLoading.value) return
+
+  try {
+    error.value = ''
+    demoLoading.value = true
+    const res = await startDemoCase(DEFAULT_DEMO_CASE_ID)
+    const demoContext = setDemoMode(res.data)
+
+    router.push({
+      name: 'Process',
+      params: { projectId: demoContext.projectId }
+    })
+  } catch (err) {
+    error.value = err.message || 'Demo 模式启动失败，请确认后端服务已启动。'
+  } finally {
+    demoLoading.value = false
+  }
 }
 
 // 开始模拟 - 立即跳转，API调用在Process页面进行
@@ -833,6 +869,50 @@ const startSimulation = () => {
   letter-spacing: 1px;
   position: relative;
   overflow: hidden;
+}
+
+.demo-mode-btn {
+  width: 100%;
+  background: var(--orange);
+  color: var(--white);
+  border: none;
+  padding: 18px 20px;
+  margin-bottom: 10px;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 1rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  letter-spacing: 1px;
+}
+
+.demo-mode-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 4px 4px 0 rgba(0, 0, 0, 0.16);
+}
+
+.demo-mode-btn:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.demo-mode-hint {
+  margin: 0 0 18px;
+  font-size: 0.78rem;
+  line-height: 1.6;
+  color: var(--gray-text);
+}
+
+.console-error {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 69, 0, 0.35);
+  background: rgba(255, 69, 0, 0.06);
+  color: var(--orange);
+  font-size: 0.8rem;
 }
 
 /* 可点击状态（非禁用） */

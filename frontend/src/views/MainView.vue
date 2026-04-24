@@ -4,6 +4,9 @@
     <header class="app-header">
       <div class="header-left">
         <div class="brand" @click="router.push('/')">MIROFISH</div>
+        <div v-if="demoMode.enabled" class="demo-badge">
+          Demo 数据 · {{ demoMode.caseTitle || demoMode.caseId }}
+        </div>
       </div>
       
       <div class="header-center">
@@ -83,6 +86,8 @@ import GraphPanel from '../components/GraphPanel.vue'
 import Step1GraphBuild from '../components/Step1GraphBuild.vue'
 import Step2EnvSetup from '../components/Step2EnvSetup.vue'
 import { generateOntology, getProject, buildGraph, getTaskStatus, getGraphData } from '../api/graph'
+import { getDemoStage } from '../api/demo'
+import { getDemoMode } from '../store/demoMode'
 import { getPendingUpload, clearPendingUpload } from '../store/pendingUpload'
 
 const route = useRoute()
@@ -106,6 +111,11 @@ const currentPhase = ref(-1) // -1: Upload, 0: Ontology, 1: Build, 2: Complete
 const ontologyProgress = ref(null)
 const buildProgress = ref(null)
 const systemLogs = ref([])
+const demoMode = ref(getDemoMode())
+
+const isCurrentDemoProject = computed(() => {
+  return demoMode.value.enabled && demoMode.value.projectId === currentProjectId.value
+})
 
 // Polling timers
 let pollTimer = null
@@ -133,6 +143,7 @@ const statusClass = computed(() => {
 
 const statusText = computed(() => {
   if (error.value) return 'Error'
+  if (isCurrentDemoProject.value) return 'Demo Ready'
   if (currentPhase.value >= 2) return 'Ready'
   if (currentPhase.value === 1) return 'Building Graph'
   if (currentPhase.value === 0) return 'Generating Ontology'
@@ -181,12 +192,71 @@ const handleGoBack = () => {
 
 const initProject = async () => {
   addLog('Project view initialized.')
+  if (isCurrentDemoProject.value) {
+    await loadDemoProject()
+    return
+  }
+
   if (currentProjectId.value === 'new') {
     await handleNewProject()
   } else {
     await loadProject()
   }
 }
+
+const loadDemoProject = async () => {
+  try {
+    loading.value = true
+    currentPhase.value = 2
+    addLog(`Demo mode enabled for case ${demoMode.value.caseId}.`)
+    const [ontologyRes, graphRes] = await Promise.all([
+      getDemoStage(demoMode.value.caseId, 'ontology'),
+      getDemoStage(demoMode.value.caseId, 'graph')
+    ])
+
+    projectData.value = {
+      project_id: demoMode.value.projectId,
+      title: demoMode.value.caseTitle,
+      status: 'graph_completed',
+      graph_id: `${demoMode.value.projectId}_graph`,
+      demo_mode: true,
+      ontology: normalizeDemoOntology(ontologyRes.data)
+    }
+
+    graphData.value = normalizeDemoGraph(graphRes.data)
+    addLog('Demo ontology and graph data loaded from saved case.')
+  } catch (err) {
+    error.value = err.message
+    addLog(`Exception loading demo project: ${err.message}`)
+  } finally {
+    loading.value = false
+  }
+}
+
+const normalizeDemoOntology = (stageData = {}) => ({
+  ...stageData,
+  edge_types: (stageData.relationship_types || []).map(name => ({ name }))
+})
+
+const normalizeDemoGraph = (stageData = {}) => ({
+  ...stageData,
+  node_count: stageData.nodes?.length || 0,
+  edge_count: stageData.edges?.length || 0,
+  nodes: (stageData.nodes || []).map(node => ({
+    ...node,
+    uuid: node.id,
+    name: node.label || node.name,
+    labels: ['Entity', node.type || 'Entity']
+  })),
+  edges: (stageData.edges || []).map((edge, index) => ({
+    ...edge,
+    uuid: `demo_edge_${index}`,
+    source_node_uuid: edge.source,
+    target_node_uuid: edge.target,
+    fact_type: edge.type || edge.label || 'RELATED',
+    name: edge.label || edge.type || 'RELATED'
+  }))
+})
 
 const handleNewProject = async () => {
   const pending = getPendingUpload()
@@ -375,6 +445,12 @@ const loadGraph = async (graphId) => {
 }
 
 const refreshGraph = () => {
+  if (isCurrentDemoProject.value) {
+    addLog('Demo graph refresh triggered.')
+    loadDemoProject()
+    return
+  }
+
   if (projectData.value?.graph_id) {
     addLog('Manual graph refresh triggered.')
     loadGraph(projectData.value.graph_id)
@@ -441,6 +517,24 @@ onUnmounted(() => {
   font-size: 18px;
   letter-spacing: 1px;
   cursor: pointer;
+}
+
+.header-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.demo-badge {
+  padding: 5px 10px;
+  border: 1px solid rgba(255, 87, 34, 0.35);
+  background: rgba(255, 87, 34, 0.08);
+  color: #D84315;
+  border-radius: 999px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
 }
 
 .view-switcher {
