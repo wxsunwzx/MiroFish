@@ -1,0 +1,23 @@
+{
+  "case_id": "agent_company_evolution",
+  "stage": "simulation",
+  "status": "completed",
+  "timeline": [
+    {"month": 1, "title": "高层宣布 Agent-first", "summary": "CEO 将 agent 员工列为年度战略，研发与销售先行试点。", "sentiment": "optimistic"},
+    {"month": 3, "title": "研发交付提速", "summary": "代码助理与测试生成 agent 让迭代周期缩短，但评审压力上升。", "sentiment": "positive"},
+    {"month": 6, "title": "客户体验分化", "summary": "客户健康度 agent 提升响应速度，一部分客户开始抱怨回复模板化。", "sentiment": "mixed"},
+    {"month": 9, "title": "治理规则补课", "summary": "人力与法务推出 agent 使用审计、绩效归因和岗位转型规则。", "sentiment": "cautious"},
+    {"month": 12, "title": "进入稳态运营", "summary": "公司保留高价值 agent 场景，减少低信任触点的自动化比例。", "sentiment": "stable"}
+  ],
+  "outcomes": {
+    "optimistic": "效率提升转化为新产品收入，员工完成角色升级。",
+    "baseline": "局部显著提效，但治理成本抵消部分收益。",
+    "pessimistic": "过度自动化伤害客户信任并引发员工抵触。"
+  },
+  "key_metrics": [
+    {"name": "研发交付周期", "before": "4 周", "after": "2.6 周", "trend": "down_good"},
+    {"name": "客户满意度", "before": 82, "after": 78, "trend": "down_risk"},
+    {"name": "员工转型完成率", "before": 0, "after": 63, "trend": "up_good"},
+    {"name": "治理事件", "before": 0, "after": 7, "trend": "up_risk"}
+  ]
+}

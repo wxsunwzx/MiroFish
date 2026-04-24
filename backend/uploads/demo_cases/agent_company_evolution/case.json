@@ -1,0 +1,17 @@
+{
+  "id": "agent_company_evolution",
+  "title": "公司大力推行 agent 员工后的发展推演",
+  "description": "默认展示案例：一家中型软件公司在 12 个月内大力推行 agent 员工，观察组织效率、岗位结构、治理风险与商业结果如何演化。",
+  "scenario": "agent 员工公司演化推演",
+  "source_file": "source.md",
+  "demo_notice": "当前为 Demo 数据，用于稳定展示主流程，不代表实时模型输出。",
+  "estimated_minutes": 7,
+  "stages": {
+    "ontology": "ontology.json",
+    "graph": "graph.json",
+    "environment": "environment.json",
+    "simulation": "simulation.json",
+    "report": "report.json",
+    "interaction": "interaction.json"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "case_id": "agent_company_evolution",
+  "stage": "ontology",
+  "summary": "文档描述星河软件推行 Agent-first 组织升级后的组织演化。拆解重点放在人、组织、部门、agent 系统、关键事件和治理关系上。",
+  "entity_types": [
+    {"name": "Person", "description": "关键决策者或代表性人类员工"},
+    {"name": "Organization", "description": "公司或外部组织"},
+    {"name": "Department", "description": "公司内部职能部门"},
+    {"name": "AgentSystem", "description": "承担具体工作的 agent 员工或系统"},
+    {"name": "Event", "description": "推动组织变化的关键事件"},
+    {"name": "Risk", "description": "治理、合规、士气或客户体验风险"}
+  ],
+  "relationship_types": [
+    "LEADS",
+    "DEPLOYS",
+    "AFFECTS",
+    "REQUIRES_GOVERNANCE",
+    "CREATES_RISK",
+    "IMPROVES",
+    "CONCERNS"
+  ],
+  "candidate_entities": [
+    {"id": "person_ceo_lin_che", "name": "林澈", "type": "Person", "role": "CEO"},
+    {"id": "org_xinghe", "name": "星河软件", "type": "Organization"},
+    {"id": "dept_rd", "name": "研发团队", "type": "Department"},
+    {"id": "agent_code", "name": "代码助理 agent", "type": "AgentSystem"},
+    {"id": "event_agent_first", "name": "Agent-first 组织升级", "type": "Event"},
+    {"id": "risk_trust", "name": "客户信任下降", "type": "Risk"}
+  ],
+  "excluded_concepts": ["效率提升", "创新氛围", "组织活力", "长期主义"]
+}

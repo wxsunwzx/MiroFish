@@ -1,0 +1,15 @@
+{
+  "case_id": "agent_company_evolution",
+  "stage": "environment",
+  "simulation_goal": "推演 agent 员工规模化进入企业后的 12 个月组织演化。",
+  "time_horizon": "12 months",
+  "agents": [
+    {"id": "ceo", "name": "林澈", "role": "CEO", "stance": "积极推进，但关注业务结果"},
+    {"id": "cto", "name": "周岚", "role": "CTO", "stance": "支持研发提效，同时担心工程质量"},
+    {"id": "sales_vp", "name": "许砚", "role": "销售 VP", "stance": "看重转化率和客户反馈"},
+    {"id": "employee_rep", "name": "员工代表", "role": "员工代表", "stance": "关注岗位安全与公平评价"},
+    {"id": "legal_hr", "name": "人力法务负责人", "role": "治理负责人", "stance": "要求审计、合规与绩效归因"}
+  ],
+  "platforms": ["公司内网", "客户成功系统", "研发协作平台"],
+  "success_metrics": ["交付周期", "客户满意度", "员工转型完成率", "治理事件数量", "新产品收入占比"]
+}

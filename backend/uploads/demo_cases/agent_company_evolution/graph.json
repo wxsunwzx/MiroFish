@@ -1,0 +1,30 @@
+{
+  "case_id": "agent_company_evolution",
+  "stage": "graph",
+  "nodes": [
+    {"id": "org_xinghe", "label": "星河软件", "type": "Organization", "importance": 1.0},
+    {"id": "person_ceo_lin_che", "label": "林澈（CEO）", "type": "Person", "importance": 0.95},
+    {"id": "person_cto_zhou_lan", "label": "周岚（CTO）", "type": "Person", "importance": 0.82},
+    {"id": "person_sales_xu_yan", "label": "许砚（销售 VP）", "type": "Person", "importance": 0.78},
+    {"id": "dept_rd", "label": "研发团队", "type": "Department", "importance": 0.86},
+    {"id": "dept_sales_success", "label": "销售与客户成功", "type": "Department", "importance": 0.84},
+    {"id": "dept_hr_legal", "label": "人力与法务", "type": "Department", "importance": 0.76},
+    {"id": "agent_code", "label": "代码助理 agent", "type": "AgentSystem", "importance": 0.8},
+    {"id": "agent_customer", "label": "客户健康度 agent", "type": "AgentSystem", "importance": 0.74},
+    {"id": "risk_governance", "label": "治理与归因风险", "type": "Risk", "importance": 0.7},
+    {"id": "risk_customer_trust", "label": "客户信任下降", "type": "Risk", "importance": 0.68}
+  ],
+  "edges": [
+    {"source": "person_ceo_lin_che", "target": "org_xinghe", "type": "LEADS", "label": "领导"},
+    {"source": "person_ceo_lin_che", "target": "agent_code", "type": "DEPLOYS", "label": "推动部署"},
+    {"source": "person_cto_zhou_lan", "target": "dept_rd", "type": "LEADS", "label": "负责"},
+    {"source": "person_sales_xu_yan", "target": "dept_sales_success", "type": "LEADS", "label": "负责"},
+    {"source": "dept_rd", "target": "agent_code", "type": "DEPLOYS", "label": "使用"},
+    {"source": "dept_sales_success", "target": "agent_customer", "type": "DEPLOYS", "label": "使用"},
+    {"source": "agent_code", "target": "dept_rd", "type": "IMPROVES", "label": "缩短交付周期"},
+    {"source": "agent_customer", "target": "risk_customer_trust", "type": "CREATES_RISK", "label": "模板化回复风险"},
+    {"source": "dept_hr_legal", "target": "risk_governance", "type": "REQUIRES_GOVERNANCE", "label": "建立审计与归因"},
+    {"source": "risk_governance", "target": "org_xinghe", "type": "AFFECTS", "label": "影响组织节奏"}
+  ],
+  "layout_hint": "force-directed"
+}

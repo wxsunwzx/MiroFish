@@ -57,4 +57,6 @@ backend/logs/
 *.log
 
 # 上传文件
-backend/uploads/
+backend/uploads/*
+!backend/uploads/demo_cases/
+!backend/uploads/demo_cases/**
